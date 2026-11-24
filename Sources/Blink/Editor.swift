@@ -20,7 +20,7 @@ struct Editor {
     static let numbers = Editor(name: "Numbers", bundleID: "com.apple.iWork.Numbers")
     static let pages = Editor(name: "Pages", bundleID: "com.apple.iWork.Pages")
     static let keynote = Editor(name: "Keynote", bundleID: "com.apple.iWork.Keynote")
-    static let illustrator = Editor(name: "Illustrator", bundleID: "com.adobe.illustrator")
+    static let illustrator = Editor(name: "Illustrator", bundleID: "com.adobe.illustrator", button: "Illustrator")
     static let mapOut = Editor(name: "MapOut", bundleID: "ch.valnova.MapOut")
     static let macDown = Editor(name: "MacDown", bundleID: "com.uranusjr.macdown")
     static let sublime = Editor(name: "Sublime Text", bundleID: "com.sublimetext.4")
