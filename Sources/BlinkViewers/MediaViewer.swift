@@ -18,6 +18,8 @@ import BlinkShared
     private(set) var grabbedFrame: Int = 0
     private var quitObserver: NSObjectProtocol?
     private var pauseWatch: NSKeyValueObservation?
+    /// The headphones (or speakers) taken for Blink alone while playing.
+    private let exclusive = ExclusiveAudio()
 
     var view: NSView { playerView }
     var preferredSize: NSSize { audioOnly ? NSSize(width: 480, height: 60) : videoSize ?? NSSize(width: 960, height: 540) }
@@ -43,6 +45,11 @@ import BlinkShared
         // Tell the window when playback pauses (Space, the pause button, the end), so it can
         // put up the still for marking up.
         pauseWatch = player.observe(\.timeControlStatus, options: [.old, .new]) { [weak self] p, change in
+            switch p.timeControlStatus {
+            case .playing: self?.exclusive.take()
+            case .paused: self?.exclusive.release()
+            default: break
+            }
             guard change.oldValue == .playing, p.timeControlStatus == .paused else { return }
             DispatchQueue.main.async {
                 guard let view = self?.playerView else { return }
@@ -53,6 +60,15 @@ import BlinkShared
         quitObserver = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
                                                               object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.rememberPosition() }
+        }
+        // The recording's sample rate, so the device can be set to match it.
+        let exclusive = self.exclusive
+        Task {
+            if let track = try? await asset.loadTracks(withMediaType: .audio).first,
+               let desc = try? await track.load(.formatDescriptions).first,
+               let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc) {
+                exclusive.wantedRate = asbd.pointee.mSampleRate
+            }
         }
         if !audioOnly {
             Task { @MainActor [weak self] in
@@ -79,6 +95,7 @@ import BlinkShared
 
     func tearDown() {
         player.pause()
+        exclusive.restore()
         rememberPosition()
         pauseWatch = nil
         if let quitObserver { NotificationCenter.default.removeObserver(quitObserver) }
