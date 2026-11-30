@@ -27,6 +27,7 @@ Keys: ⌘+ / ⌘= zoom in, ⌘− zoom out, ⌘0 fit, ⌘1 actual size, ⌘E edi
 * **Arrows:** turn on **Arrow** (⇧⌘A), then drag to draw an arrow. It curves gently outwards and is slightly see-through. Its colour is picked to stand out from what's under it, and differs from the other arrows' colours. Type straight away to label it: the label is written along the arrow and follows its curve, in black or white with a halo in the arrow's colour. A long label gets smaller, down to a readable minimum, and then wraps onto more lines. Return finishes the label, and ⌘Z takes arrows and labels back off. **Save** (⌘S) writes `name-arrows-1.jpg`, and a crop includes any arrows.
 * **Boxes:** turn on **Box** (⇧⌘B), then drag to draw a box. It works like an arrow (its own colour, see-through, ⌘Z), but its label goes over its top edge. Drag a corner to resize it, or its edge to move it.
 * **Preview** (pictures and PDFs) hands the file to Preview, for anything Blink doesn't do.
+* **QuickTime** (videos) pauses Blink and hands the video to QuickTime Player. Videos open filling half the screen.
 * **Changing arrows:** click an arrow to select it: handles appear on both ends. Drag an end anywhere, even past the edge of the picture, for an arrow that comes in from outside. Drag the arrow's body to move it whole. Typing edits the selected arrow's label, and Delete on an empty label removes the arrow.
 * **Editable later:** a saved file remembers how it was made: the original's path, the part kept and each arrow, stored in an extended attribute. Reopen it while the original is still there, and the arrows and labels can be changed again; Save then updates that same file.
 * **Video keys:** Space always plays and pauses, even while marking up. When paused, ← and → step 1 s, with ⇧ 0.1 s and with ⌥ 10 s; an unmarked still follows along.
@@ -55,7 +56,7 @@ The titlebar's Edit button (⌘E) opens the file in its editing app. The button 
 
 * AppKit with no nib, no NSDocument, no state restoration.
 * The executable links only AppKit and ImageIO (and reads xlsx itself). PDFKit, WebKit, MapKit, AVKit and Quick Look live in `libBlinkViewers.dylib`, loaded the first time one of those files opens.
-* It stays running. With no windows open it leaves the Dock and waits as a menu-bar icon (Open…, Open at Login, Quit), so later files open in ~0.2 s instead of a cold launch.
+* It stays running. With no windows open it leaves the Dock and waits as a menu-bar icon (Open…, the last 20 files opened grouped by day, Open at Login, Quit), so later files open in ~0.2 s instead of a cold launch.
 
 Measured on an M4 MacBook Air, macOS 26 (time from `open` to the window on screen):
 
