@@ -18,7 +18,7 @@ import BlinkShared
     private(set) var grabbedFrame: Int = 0
     private var quitObserver: NSObjectProtocol?
     private var pauseWatch: NSKeyValueObservation?
-    /// The headphones (or speakers) taken for Blink alone while playing.
+    /// The headphones (or speakers), given a bigger buffer while playing.
     private let exclusive = ExclusiveAudio()
 
     var view: NSView { playerView }
@@ -95,8 +95,10 @@ import BlinkShared
 
     func tearDown() {
         player.pause()
-        exclusive.restore()
         rememberPosition()
+        exclusive.restore()
+        // Nothing left to play, so no route change or media key can start it again.
+        player.replaceCurrentItem(with: nil)
         pauseWatch = nil
         if let quitObserver { NotificationCenter.default.removeObserver(quitObserver) }
         playerView.player = nil

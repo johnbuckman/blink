@@ -1,12 +1,11 @@
 import CoreAudio
 import Foundation
 
-/// Takes the output device (headphones, speakers) for Blink alone while something plays,
-/// the way audiophile players do, to stop stutter on Bluetooth headphones:
-///  • exclusive ("hog") mode, so no other sound is mixed in;
-///  • the device's sample rate set to the recording's own (no resampling);
-///  • the largest I/O buffer the device allows, to ride out short dropouts.
-/// Let go when playback pauses; the sample rate is put back when the window closes.
+/// Sets up the output device (headphones, speakers) while something plays, to stop
+/// stutter on Bluetooth headphones:
+///  • the largest I/O buffer the device allows (up to 4096 frames), to ride out dropouts;
+///  • the device's sample rate set to the recording's own (no resampling), when offered.
+/// Both are put back when the window closes.
 /// Turn it off with: defaults write com.decentespresso.blink ExclusiveAudio -bool NO
 final class ExclusiveAudio: @unchecked Sendable {
     static var enabled: Bool { UserDefaults.standard.object(forKey: "ExclusiveAudio") as? Bool ?? true }
@@ -23,9 +22,11 @@ final class ExclusiveAudio: @unchecked Sendable {
     func take() {
         guard Self.enabled else { return }
         queue.async { [self] in
-            guard !hogging, let dev = Self.defaultOutput() else { return }
+            guard let dev = Self.defaultOutput() else { return }
             device = dev
-            if Self.hogOwner(dev) == -1, Self.setHog(dev, getpid()) { hogging = true }
+            // No exclusive (hog) mode: taking or releasing it makes macOS announce an
+            // output-device change, and AVPlayer then starts playing again by itself,
+            // even after its window has closed.
 
             if wantedRate > 0, let rate = Self.rate(dev), abs(rate - wantedRate) > 1,
                Self.availableRates(dev).contains(where: { wantedRate >= $0.mMinimum - 1 && wantedRate <= $0.mMaximum + 1 }) {
