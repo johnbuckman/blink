@@ -335,8 +335,7 @@ private final class PhotoView: MTKView {
         f.maximumFractionDigits = 1
         f.minimumFractionDigits = 0
         func n(_ v: Float) -> String { f.string(from: NSNumber(value: v)) ?? "\(v)" }
-        let tris = NumberFormatter.localizedString(from: NSNumber(value: mesh.triangleCount), number: .decimal)
-        info.stringValue = "\(n(size.x)) × \(n(size.y)) × \(n(size.z)) mm   ·   \(tris) triangles"
+        info.stringValue = "\(n(size.x)) × \(n(size.y)) × \(n(size.z)) mm"
         layout()
         apply(STLLook.saved)
     }
@@ -420,8 +419,16 @@ private final class PhotoView: MTKView {
             material.diffuse.contents = colour
             material.roughness.contents = NSNumber(value: rough)
             material.metalness.contents = NSNumber(value: metal)
-            scene.lightingEnvironment.contents = Self.studioEnvironment
-            scene.lightingEnvironment.intensity = studio ? 0.55 : 0.9
+            // The real studio panorama (Poly Haven).
+            if let hdr = STLStudio.url {
+                scene.lightingEnvironment.contents = hdr
+                scene.lightingEnvironment.contentsTransform = SCNMatrix4Identity
+                scene.lightingEnvironment.intensity = studio ? 0.22 : 0.3     // it's far brighter than the generated one
+            } else {
+                scene.lightingEnvironment.contents = Self.studioEnvironment
+                scene.lightingEnvironment.contentsTransform = SCNMatrix4Identity
+                scene.lightingEnvironment.intensity = studio ? 0.55 : 0.9
+            }
             camera.wantsHDR = true
             camera.wantsExposureAdaptation = false   // or a light backdrop goes pure white
             camera.exposureOffset = 0
@@ -537,7 +544,7 @@ private final class PhotoView: MTKView {
         }
     }
 
-    /// A soft studio light to light the model by: bright overhead, a warm side, a dark floor.
+    /// Without the studio panorama: a soft studio light to light the model by: bright overhead, a warm side, a dark floor.
     private static let studioEnvironment: NSImage = {
         let size = NSSize(width: 512, height: 256)       // equirectangular: 360° × 180°
         let image = NSImage(size: size)

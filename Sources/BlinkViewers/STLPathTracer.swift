@@ -1,6 +1,65 @@
 import AppKit
 import Metal
 import simd
+import ImageIO
+
+/// The studio the models are lit by: "Studio Small 09" from Poly Haven (CC0), a real
+/// photo studio with a white cyclorama and two octabox softboxes, as an HDR panorama.
+enum STLStudio {
+    /// Degrees to turn the panorama about the vertical, so the softboxes sit front left
+    /// of the opening view.
+    static let rotation: Float = 300
+    static let brightness: Float = 1
+
+    static let url: URL? = {
+        let name = "studio_small_09_1k"
+        if let u = Bundle.main.url(forResource: name, withExtension: "hdr") { return u }
+        // Running from .build: the repo's Resources folder.
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Resources/\(name).hdr")
+        return FileManager.default.fileExists(atPath: repo.path) ? repo : nil
+    }()
+
+    /// The panorama as a full-range (float) image, for SceneKit.
+    static let image: CGImage? = {
+        guard let url, let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldAllowFloat: true] as CFDictionary)
+    }()
+
+    /// Brightness above which the panorama counts as a light, aimed at directly with shadow rays.
+    static let lightThreshold: Float = 1.5
+
+    /// Running totals of each pixel's light (brightness over the threshold, times its
+    /// solid angle), to pick pixels in proportion to the light they give.
+    static let lightCDF: (cdf: [Float], total: Float)? = {
+        guard let (data, w, h) = pixels else { return nil }
+        var cdf = [Float](repeating: 0, count: w * h)
+        var sum = 0.0
+        for y in 0..<h {
+            let sinT = sin((Double(y) + 0.5) / Double(h) * .pi)
+            for x in 0..<w {
+                let i = (y * w + x) * 4
+                let lum = 0.2126 * Float(data[i]) + 0.7152 * Float(data[i + 1]) + 0.0722 * Float(data[i + 2])
+                sum += Double(max(lum - lightThreshold, 0)) * sinT
+                cdf[y * w + x] = Float(sum)
+            }
+        }
+        return sum > 0 ? (cdf, Float(sum)) : nil
+    }()
+
+    /// Linear RGBA pixels, brightest spots capped so they don't speckle the picture.
+    static let pixels: (data: [Float16], width: Int, height: Int)? = {
+        guard let img = image else { return nil }
+        let w = img.width, h = img.height
+        var px = [Float](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 32, bytesPerRow: w * 16,
+                                  space: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.floatComponents.rawValue
+                                      | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return (px.map { Float16(min(max($0, 0), 64)) }, w, h)
+    }()
+}
 
 /// What the model is made of, for every look.
 struct STLMaterial: Equatable {
@@ -34,6 +93,9 @@ final class STLPathTracer {
     private let pipeline: MTLComputePipelineState
     private let accel: MTLAccelerationStructure
     private let normals: MTLBuffer
+    private let environment: MTLTexture
+    private let lightCDF: MTLBuffer
+    private let lightTotal: Float
     var scene: Scene
 
     private var accum: MTLTexture?
@@ -42,7 +104,21 @@ final class STLPathTracer {
     /// nil when this Mac can't ray trace (Intel Macs without a recent GPU).
     init?(worldVertices: [SIMD3<Float>], scene: Scene) {
         guard let device = MTLCreateSystemDefaultDevice(), device.supportsRaytracing,
-              let queue = device.makeCommandQueue(), worldVertices.count >= 3 else { return nil }
+              let queue = device.makeCommandQueue(), worldVertices.count >= 3,
+              let studio = STLStudio.pixels else { return nil }
+        let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: studio.width,
+                                                          height: studio.height, mipmapped: false)
+        td.usage = .shaderRead
+        guard let env = device.makeTexture(descriptor: td) else { return nil }
+        studio.data.withUnsafeBytes {
+            env.replace(region: MTLRegionMake2D(0, 0, studio.width, studio.height), mipmapLevel: 0,
+                        withBytes: $0.baseAddress!, bytesPerRow: studio.width * 8)
+        }
+        environment = env
+        guard let (cdf, total) = STLStudio.lightCDF,
+              let cbuf = device.makeBuffer(bytes: cdf, length: cdf.count * MemoryLayout<Float>.stride) else { return nil }
+        lightCDF = cbuf
+        lightTotal = total
         self.device = device
         self.queue = queue
         self.scene = scene
@@ -109,6 +185,8 @@ final class STLPathTracer {
         enc.setBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
         enc.setAccelerationStructure(accel, bufferIndex: 1)
         enc.setBuffer(normals, offset: 0, index: 2)
+        enc.setTexture(environment, index: 2)
+        enc.setBuffer(lightCDF, offset: 0, index: 3)
         let tg = MTLSize(width: 8, height: 8, depth: 1)
         enc.dispatchThreadgroups(MTLSize(width: (w + 7) / 8, height: (h + 7) / 8, depth: 1), threadsPerThreadgroup: tg)
         enc.endEncoding()
@@ -154,8 +232,7 @@ final class STLPathTracer {
         var params: SIMD4<Float>          // roughness, floorY, radius, tan(fov/2)
         var floorAlbedo: SIMD4<Float>     // w: 1 = light backdrop
         var backdrop: SIMD4<Float>
-        var key: SIMD4<Float>             // direction to the key light, w: cos of its half-angle
-        var fill: SIMD4<Float>
+        var env: SIMD4<Float>             // panorama turn (radians), brightness, light threshold, light total
         var width: UInt32, height: UInt32, frame: UInt32, count: UInt32
     }
 
@@ -172,9 +249,7 @@ final class STLPathTracer {
             params: SIMD4(max(s.material.roughness, 0.02), s.floorY, s.radius, tan(camera.fovDegrees / 2 * .pi / 180)),
             floorAlbedo: SIMD4(s.floorAlbedo, s.lightBackdrop ? 1 : 0),
             backdrop: SIMD4(s.backdrop, 0),
-            // A big soft box above, front left; a weaker one low on the right.
-            key: SIMD4(simd_normalize(SIMD3<Float>(-0.5, 0.75, 0.45)), cos(12 * .pi / 180)),
-            fill: SIMD4(simd_normalize(SIMD3<Float>(0.8, 0.35, 0.3)), cos(20 * .pi / 180)),
+            env: SIMD4(STLStudio.rotation * .pi / 180, STLStudio.brightness, STLStudio.lightThreshold, lightTotal),
             width: UInt32(width), height: UInt32(height), frame: UInt32(samples), count: UInt32(count))
     }
 
@@ -186,7 +261,7 @@ final class STLPathTracer {
 
     struct Uniforms {
         float4 camPos, camRight, camUp, camForward;
-        float4 albedo, params, floorAlbedo, backdrop, key, fill;
+        float4 albedo, params, floorAlbedo, backdrop, env;
         uint width, height, frame, count;
     };
 
@@ -210,25 +285,21 @@ final class STLPathTracer {
         return basisDir(axis, sn * cos(phi), sn * sin(phi), c);
     }
 
-    constant float3 KEY = float3(7.6, 7.3, 6.8);     // soft box radiance, slightly warm
-    constant float3 FILL = float3(1.0, 1.1, 1.25);   // cooler, weaker
+    // The studio panorama, turned so its softboxes sit where we want them. Its light is
+    // split in two: the bright part (the softboxes) is reached by shadow rays aimed at it
+    // (envLight), the rest by rays bouncing off surfaces. A ray after a matte bounce sees
+    // only the rest, so nothing is counted twice.
+    static float lum(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+    static float3 brightPart(float3 c, float t) { float l = lum(c); return l > t ? c * ((l - t) / l) : float3(0); }
 
-    // The studio around the model: lit from above, darker towards the floor.
-    static float3 studio(float3 d, constant Uniforms &u) {
-        float t = clamp(d.y * 0.5 + 0.5, 0.0, 1.0);
-        float3 low = u.floorAlbedo.w > 0.5 ? float3(0.35) : float3(0.05);
-        float3 c = mix(low, float3(0.42, 0.44, 0.47), smoothstep(0.3, 1.0, t));
-        // Two tall strip lights left and right, low down: what metal and gloss reflect.
-        float az = atan2(d.x, d.z);
-        float strip = smoothstep(0.0, 0.08, d.y) * (1.0 - smoothstep(0.45, 0.6, d.y));
-        float sides = max(1.0 - smoothstep(0.15, 0.35, abs(az - 1.9)), 1.0 - smoothstep(0.15, 0.35, abs(az + 1.3)));
-        return c + float3(2.2) * strip * sides;
-    }
-    static float3 lights(float3 d, constant Uniforms &u) {
-        float3 c = float3(0);
-        if (dot(d, u.key.xyz) > u.key.w) c += KEY;
-        if (dot(d, u.fill.xyz) > u.fill.w) c += FILL;
-        return c;
+    static float3 studio(float3 d, constant Uniforms &u, texture2d<float> env, bool all) {
+        constexpr sampler smp(filter::linear, address::repeat);
+        float c = cos(u.env.x), sn = sin(u.env.x);
+        float3 r = float3(c * d.x + sn * d.z, d.y, -sn * d.x + c * d.z);
+        float2 uv = float2(atan2(r.x, -r.z) / 6.2831853 + 0.5, acos(clamp(r.y, -1.0, 1.0)) / 3.14159265);
+        float3 L = env.sample(smp, uv).rgb;
+        if (!all) L -= brightPart(L, u.env.z);
+        return L * u.env.y;
     }
 
     struct Hit { float t; float3 n; int kind; };   // kind 0 none, 1 model, 2 floor
@@ -260,16 +331,27 @@ final class STLPathTracer {
         return isect.intersect(r, accel).type != intersection_type::none;
     }
 
-    // Light reaching a matte surface straight from the two soft boxes.
-    static float3 direct(float3 p, float3 n, primitive_acceleration_structure accel, constant Uniforms &u, thread uint &s) {
-        float3 c = float3(0);
-        float3 d = coneDir(u.key.xyz, u.key.w, s);
+    // Light on a matte surface straight from the softboxes: pick a bright pixel of the
+    // panorama in proportion to its light, and send a shadow ray towards it.
+    static float3 envLight(float3 p, float3 n, constant Uniforms &u, texture2d<float> env, device const float *cdf,
+                           primitive_acceleration_structure accel, thread uint &s) {
+        uint W = env.get_width(), H = env.get_height(), N = W * H;
+        float x = rnd(s) * u.env.w;
+        uint lo = 0, hi = N - 1;
+        while (lo < hi) { uint mid = (lo + hi) / 2; if (cdf[mid] > x) hi = mid; else lo = mid + 1; }
+        uint ix = lo % W, iy = lo / W;
+        float3 Lb = brightPart(env.read(uint2(ix, iy)).rgb, u.env.z);
+        float bl = lum(Lb);
+        if (bl <= 0) return float3(0);
+        float th = (float(iy) + rnd(s)) / float(H) * 3.14159265;
+        float ph = ((float(ix) + rnd(s)) / float(W) - 0.5) * 6.2831853;
+        float3 r = float3(sin(th) * sin(ph), cos(th), -sin(th) * cos(ph));
+        float c = cos(u.env.x), sn = sin(u.env.x);
+        float3 d = float3(c * r.x - sn * r.z, r.y, sn * r.x + c * r.z);
         float cosv = dot(n, d);
-        if (cosv > 0 && !blocked(p, d, accel, u)) c += KEY * cosv * (6.2831853 * (1.0 - u.key.w));
-        d = coneDir(u.fill.xyz, u.fill.w, s);
-        cosv = dot(n, d);
-        if (cosv > 0 && !blocked(p, d, accel, u)) c += FILL * cosv * (6.2831853 * (1.0 - u.fill.w));
-        return c / 3.14159265;
+        if (cosv <= 0 || blocked(p, d, accel, u)) return float3(0);
+        float pdf = bl * float(N) / (u.env.w * 2.0 * 9.8696044);   // per steradian
+        return Lb * u.env.y * cosv / (3.14159265 * pdf);
     }
 
     // Far floor and sky melt into the backdrop colour, so there's no horizon line.
@@ -278,27 +360,25 @@ final class STLPathTracer {
     }
 
     static float3 radiance(float3 o, float3 d, primitive_acceleration_structure accel, device const float4 *normals,
-                           constant Uniforms &u, thread uint &s) {
+                           constant Uniforms &u, texture2d<float> env, device const float *cdf, thread uint &s) {
         float3 colour = float3(0), through = float3(1);
-        bool specularBefore = true;     // the camera ray counts as "specular": it sees lights directly
+        bool matteBefore = false;
         for (int bounce = 0; bounce < 6; bounce++) {
             Hit h = hitScene(o, d, accel, normals, u);
             if (h.kind == 0) {
-                if (bounce == 0) { colour += through * u.backdrop.xyz; }
-                else { colour += through * (studio(d, u) + (specularBefore ? lights(d, u) : float3(0))); }
+                colour += through * (bounce == 0 ? u.backdrop.xyz : studio(d, u, env, !matteBefore));
                 break;
             }
             float3 p = o + d * h.t + h.n * u.params.z * 2e-4;
             float3 n = h.n;
             if (h.kind == 2) {
                 float f = fade(p, u);
-                float3 lit = u.floorAlbedo.xyz * direct(p, n, accel, u, s);
-                if (bounce == 0 && f >= 0.999) { colour += u.backdrop.xyz; break; }
-                colour += through * lit * (1.0 - f) + (bounce == 0 ? f * u.backdrop.xyz : float3(0));
+                colour += through * f * u.backdrop.xyz;
+                if (f >= 0.999) break;
                 through *= u.floorAlbedo.xyz * (1.0 - f);
+                colour += through * envLight(p, n, u, env, cdf, accel, s);
                 d = cosineDir(n, s);
-                o = p;
-                specularBefore = false;
+                matteBefore = true;
             } else {
                 float3 albedo = u.albedo.xyz;
                 float metal = u.albedo.w, rough = u.params.x;
@@ -310,15 +390,18 @@ final class STLPathTracer {
                     float3 g = r + rough * rough * coneDir(r, 0.0, s) * 1.2;
                     d = dot(g, n) > 0 ? normalize(g) : r;
                     through *= mix(float3(1), albedo, metal);
-                    specularBefore = rough < 0.6;
+                    // A broad sheen (clay, grey) is lit like a matte surface: aim at the
+                    // softboxes rather than hoping to hit them, or they speckle.
+                    matteBefore = rough >= 0.45;
+                    if (matteBefore) colour += through * envLight(p, n, u, env, cdf, accel, s);
                 } else {
                     through *= albedo;
-                    colour += through * direct(p, n, accel, u, s);
+                    colour += through * envLight(p, n, u, env, cdf, accel, s);
                     d = cosineDir(n, s);
-                    specularBefore = false;
+                    matteBefore = true;
                 }
-                o = p;
             }
+            o = p;
             if (bounce >= 3) {                       // Russian roulette
                 float q = clamp(max(through.x, max(through.y, through.z)), 0.05, 1.0);
                 if (rnd(s) > q) break;
@@ -340,6 +423,8 @@ final class STLPathTracer {
                       constant Uniforms &u [[buffer(0)]],
                       primitive_acceleration_structure accel [[buffer(1)]],
                       device const float4 *normals [[buffer(2)]],
+                      texture2d<float> env [[texture(2)]],
+                      device const float *cdf [[buffer(3)]],
                       uint2 gid [[thread_position_in_grid]]) {
         if (gid.x >= u.width || gid.y >= u.height) return;
         uint s = (gid.x * 1973u + gid.y * 9277u + u.frame * 26699u) | 1u;
@@ -351,7 +436,7 @@ final class STLPathTracer {
             float x = (2.0 * (float(gid.x) + j.x) / float(u.width) - 1.0) * aspect * u.params.w;
             float y = (1.0 - 2.0 * (float(gid.y) + j.y) / float(u.height)) * u.params.w;
             float3 d = normalize(u.camForward.xyz + x * u.camRight.xyz + y * u.camUp.xyz);
-            float3 c = radiance(u.camPos.xyz, d, accel, normals, u, s);
+            float3 c = radiance(u.camPos.xyz, d, accel, normals, u, env, cdf, s);
             sum += min(c, float3(20));               // tame fireflies
         }
         float4 prev = u.frame == 0 ? float4(0) : accum.read(gid);
