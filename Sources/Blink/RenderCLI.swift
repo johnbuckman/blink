@@ -1,0 +1,236 @@
+import AppKit
+import ImageIO
+import UniformTypeIdentifiers
+import BlinkShared
+
+/// `blink render`: every kind of file Blink can show, turned into a picture, using the
+/// same viewers as the windows. Runs as its own short-lived process (no Dock icon, no
+/// menu-bar icon, no windows on screen) beside any Blink that is already running.
+@MainActor enum RenderCLI {
+    static let usage = """
+    usage: blink render FILE... [options]
+
+    Turns any file Blink can show into a picture: images, PDF, video, audio (waveform),
+    STL 3D models, GPX tracks (map), Markdown, email, Word, Excel/CSV, text, and
+    Office/iWork files (via Quick Look).
+
+      -o, --output PATH     output file (one input only)
+      -d, --outdir DIR      folder for the outputs (default: next to each input)
+      -w, --width PX        width in pixels
+      -h, --height PX       height in pixels
+                            Pictures, video frames and PDF pages keep their shape: give
+                            one side, or both for the largest size that fits inside.
+                            Other files fill width x height (4:3 if only one is given).
+                            Default: 1600 wide.
+      -f, --format FMT      png (default), jpg, heic, avif, tiff, gif, bmp; or taken
+                            from --output's extension
+      -q, --quality Q       0-1 for jpg/heic/avif (default 0.9)
+          --scale S         pixels per point for text and controls (default 2 = Retina)
+          --page N          PDF page, from 1 (default 1)
+          --time S          video: seconds in (default: a tenth of the way through)
+          --look L          STL: fast, shaded or studio (default: as last chosen in Blink)
+          --timeout S       wait this long for web pages, maps, Quick Look (default 20)
+          --help
+
+    Without -o, FILE.ext becomes FILE.ext.png (so it never overwrites the original).
+    Prints each picture's path; exits 1 if any file failed.
+
+    examples:
+      blink render part.stl --look studio -w 2000
+      blink render report.pdf --page 3 -w 1200 -f jpg
+      blink render clip.mov --time 12.5 -o frame.png
+      blink render *.md -d previews -w 1000
+    """
+
+    private static var inputs: [URL] = []
+    private static var output: URL?
+    private static var outdir: URL?
+    private static var format = ""
+    private static var quality = 0.9
+    private static let request = RenderRequest()
+    private static var failures = 0
+    /// Keeps the current viewer and its off-screen window alive while it renders.
+    private static var current: (Viewer, NSWindow)?
+
+    static func main(_ args: [String]) -> Never {
+        parse(args)
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)     // no Dock icon, never takes focus
+        app.appearance = NSAppearance(named: .aqua)   // documents as on paper, whatever the Mac's dark mode
+        DispatchQueue.main.async { next() }
+        app.run()        // next() exits when the last file is done
+        exit(failures > 0 ? 1 : 0)
+    }
+
+    // MARK: Arguments
+
+    private static func fail(_ message: String) -> Never {
+        FileHandle.standardError.write(Data("blink render: \(message)\n".utf8))
+        exit(2)
+    }
+
+    private static func parse(_ args: [String]) {
+        var i = 0
+        func value(_ name: String) -> String {
+            i += 1
+            guard i < args.count else { fail("\(name) needs a value") }
+            return args[i]
+        }
+        func number(_ name: String) -> Double {
+            let v = value(name)
+            guard let d = Double(v), d >= 0 else { fail("\(name): '\(v)' isn't a number") }
+            return d
+        }
+        while i < args.count {
+            let a = args[i]
+            switch a {
+            case "--help": print(usage); exit(0)
+            case "-o", "--output": output = URL(fileURLWithPath: (value(a) as NSString).expandingTildeInPath)
+            case "-d", "--outdir": outdir = URL(fileURLWithPath: (value(a) as NSString).expandingTildeInPath, isDirectory: true)
+            case "-w", "--width": request.width = Int(number(a))
+            case "-h", "--height": request.height = Int(number(a))
+            case "-f", "--format": format = value(a).lowercased()
+            case "-q", "--quality": quality = min(number(a), 1)
+            case "--scale": request.scale = max(CGFloat(number(a)), 0.25)
+            case "--page": request.page = max(Int(number(a)), 1)
+            case "--time": request.time = number(a)
+            case "--look":
+                let l = value(a).lowercased()
+                guard ["fast", "shaded", "studio"].contains(l) else { fail("--look: fast, shaded or studio") }
+                request.look = l
+            case "--timeout": request.timeout = number(a)
+            default:
+                if a.hasPrefix("-") { fail("unknown option \(a) (see --help)") }
+                inputs.append(URL(fileURLWithPath: (a as NSString).expandingTildeInPath).standardizedFileURL)
+            }
+            i += 1
+        }
+        if inputs.isEmpty { print(usage); exit(2) }
+        if output != nil, inputs.count > 1 { fail("-o takes one input; use -d for several") }
+        if format.isEmpty { format = output?.pathExtension.lowercased() ?? "" }
+        if format.isEmpty { format = "png" }
+        if format == "jpeg" { format = "jpg" }
+        if format == "tif" { format = "tiff" }
+        guard formats[format] != nil else { fail("can't write '\(format)': use png, jpg, heic, avif, tiff, gif or bmp") }
+        if let outdir {
+            try? FileManager.default.createDirectory(at: outdir, withIntermediateDirectories: true)
+        }
+    }
+
+    private static let formats: [String: String] = [
+        "png": "public.png", "jpg": "public.jpeg", "heic": "public.heic", "avif": "public.avif",
+        "tiff": "public.tiff", "gif": "com.compuserve.gif", "bmp": "com.microsoft.bmp",
+    ]
+
+    // MARK: Rendering
+
+    private static func next() {
+        if let (viewer, window) = current {
+            viewer.tearDown()
+            window.orderOut(nil)
+            current = nil
+        }
+        guard !inputs.isEmpty else { exit(failures > 0 ? 1 : 0) }
+        let url = inputs.removeFirst()
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            report(url, nil, "no such file")
+            return next()
+        }
+        let kind = FileKind.of(url)
+        if kind == .image {
+            report(url, renderImageFile(url), "can't read this picture")
+            return next()
+        }
+
+        // Everything else goes through its viewer, laid out in a window off screen.
+        let viewer = kind.makeViewer(url)
+        let canvas = request.size(natural: kind == .audio ? NSSize(width: 1600, height: 400) : nil)
+        let points = request.points(canvas)
+        let window = NSWindow(contentRect: NSRect(x: -30000, y: -30000, width: points.width, height: points.height),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = viewer.view
+        window.orderFrontRegardless()        // off screen, but "visible", so web views draw
+        viewer.view.layoutSubtreeIfNeeded()
+        viewer.didAppear()
+        current = (viewer, window)
+
+        var finished = false
+        let timeout = DispatchWorkItem {
+            guard !finished else { return }
+            finished = true
+            report(url, nil, "timed out")
+            next()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + request.timeout + 10, execute: timeout)
+        // A moment for text, tables and Word documents to lay themselves out.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            viewer.renderImage(request, canvas: canvas) { image in
+                guard !finished else { return }
+                finished = true
+                timeout.cancel()
+                report(url, image, "couldn't render it")
+                DispatchQueue.main.async { next() }
+            }
+        }
+    }
+
+    /// Pictures straight through ImageIO: upright (EXIF rotation applied), first frame
+    /// of an animation, scaled to the requested size.
+    private static func renderImageFile(_ url: URL) -> CGImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              var w = props[kCGImagePropertyPixelWidth] as? CGFloat,
+              var h = props[kCGImagePropertyPixelHeight] as? CGFloat else { return nil }
+        if let o = props[kCGImagePropertyOrientation] as? Int, o >= 5 { swap(&w, &h) }
+        let px = request.size(natural: NSSize(width: w, height: h))
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: Int(max(px.width, px.height)),
+        ]
+        guard let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return resized(thumb, to: px)
+    }
+
+    private static func report(_ url: URL, _ image: CGImage?, _ problem: String) {
+        guard let image else {
+            failures += 1
+            FileHandle.standardError.write(Data("blink render: \(url.path): \(problem)\n".utf8))
+            return
+        }
+        let name = url.lastPathComponent + "." + format
+        let out = output ?? (outdir ?? url.deletingLastPathComponent()).appendingPathComponent(name)
+        guard out.standardizedFileURL.path != url.path else {
+            failures += 1
+            FileHandle.standardError.write(Data("blink render: \(url.path): won't overwrite the original\n".utf8))
+            return
+        }
+        // Formats without transparency get a white background instead of black.
+        let opaque = !["png", "tiff", "gif"].contains(format)
+        let final = opaque ? (resized(image, to: NSSize(width: image.width, height: image.height), background: .white) ?? image) : image
+        guard let dest = CGImageDestinationCreateWithURL(out as CFURL, formats[format]! as CFString, 1, nil) else {
+            failures += 1
+            FileHandle.standardError.write(Data("blink render: can't write \(out.path)\n".utf8))
+            return
+        }
+        CGImageDestinationAddImage(dest, final, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+        if CGImageDestinationFinalize(dest) {
+            print(out.path)
+        } else {
+            failures += 1
+            FileHandle.standardError.write(Data("blink render: can't write \(out.path)\n".utf8))
+        }
+    }
+}
+
+/// The options from the command line, as the viewers see them.
+final class RenderRequest: NSObject, BlinkRenderRequest {
+    var width = 0
+    var height = 0
+    var scale: CGFloat = 2
+    var page = 1
+    var time: Double = -1
+    var look: String?
+    var timeout: Double = 20
+}

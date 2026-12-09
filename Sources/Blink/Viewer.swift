@@ -38,6 +38,9 @@ protocol Viewer: AnyObject {
     var canClip: Bool { get }
     var hasClipSelection: Bool { get }
     func saveClip(_ done: @escaping (URL?, NSError?) -> Void)
+    /// `blink render`: an image of the file, with the view already laid out off screen
+    /// at `canvas` pixels (see RenderCLI).
+    func renderImage(_ request: any BlinkRenderRequest, canvas: NSSize, completion: @escaping (CGImage?) -> Void)
 }
 
 /// A still taken from a video: exactly when, and which frame.
@@ -70,6 +73,10 @@ extension Viewer {
     var canClip: Bool { false }
     var hasClipSelection: Bool { false }
     func saveClip(_ done: @escaping (URL?, NSError?) -> Void) { done(nil, nil) }
+    /// Views that draw the normal AppKit way (text, tables, Word documents).
+    func renderImage(_ request: any BlinkRenderRequest, canvas: NSSize, completion: @escaping (CGImage?) -> Void) {
+        completion(renderView(view, pixels: canvas))
+    }
 }
 
 enum FileKind {
@@ -171,6 +178,10 @@ final class PluginViewer: Viewer {
     func actualSize() { plugin.actualSize() }
     func didAppear() { plugin.didAppear() }
     func tearDown() { plugin.tearDown() }
+    func renderImage(_ request: any BlinkRenderRequest, canvas: NSSize, completion: @escaping (CGImage?) -> Void) {
+        if let render = plugin.renderImage { render(request, completion) }
+        else { completion(renderView(view, pixels: canvas)) }
+    }
     var canMarkUpFrames: Bool { plugin.canMarkUpFrames ?? false }
     func pauseAndGrabFrame() -> VideoFrame? {
         guard let image = plugin.pauseAndGrabFrame?() else { return nil }

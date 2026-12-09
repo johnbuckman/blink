@@ -59,5 +59,22 @@ final class TopAnchoredPDFView: PDFView {
         pdfView.autoScales = true
         if let first = pdfView.document?.page(at: 0) { pdfView.go(to: first) }
     }
+    func renderImage(_ request: any BlinkRenderRequest, completion: @escaping (CGImage?) -> Void) {
+        guard let doc = pdfView.document, doc.pageCount > 0,
+              let page = doc.page(at: min(max(request.page, 1), doc.pageCount) - 1) else { return completion(nil) }
+        let b = page.bounds(for: .cropBox)
+        let natural = page.rotation % 180 != 0 ? NSSize(width: b.height, height: b.width) : b.size
+        let px = request.size(natural: natural)
+        guard let ctx = CGContext(data: nil, width: Int(px.width), height: Int(px.height), bitsPerComponent: 8,
+                                  bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return completion(nil) }
+        ctx.setFillColor(.white)
+        ctx.fill(CGRect(origin: .zero, size: px))
+        ctx.scaleBy(x: px.width / natural.width, y: px.height / natural.height)
+        ctx.concatenate(page.transform(for: .cropBox))
+        page.draw(with: .cropBox, to: ctx)
+        completion(ctx.makeImage())
+    }
+
     func tearDown() {}
 }

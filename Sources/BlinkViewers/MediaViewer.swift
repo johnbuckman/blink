@@ -93,6 +93,28 @@ import BlinkShared
         }
     }
 
+    func renderImage(_ request: any BlinkRenderRequest, completion: @escaping (CGImage?) -> Void) {
+        let asset = self.asset
+        Task { @MainActor in
+            guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+                  let (size, transform) = try? await track.load(.naturalSize, .preferredTransform),
+                  let duration = try? await asset.load(.duration) else { return completion(nil) }
+            let r = CGRect(origin: .zero, size: size).applying(transform)
+            let px = request.size(natural: NSSize(width: abs(r.width), height: abs(r.height)))
+            let total = CMTimeGetSeconds(duration)
+            let at = request.time >= 0 ? min(request.time, max(total - 0.01, 0)) : total / 10
+            let gen = AVAssetImageGenerator(asset: asset)
+            gen.appliesPreferredTrackTransform = true
+            gen.requestedTimeToleranceBefore = .zero
+            gen.requestedTimeToleranceAfter = .zero
+            gen.maximumSize = px
+            guard let (image, _) = try? await gen.image(at: CMTime(seconds: at, preferredTimescale: 600)) else {
+                return completion(nil)
+            }
+            completion(resized(image, to: px))
+        }
+    }
+
     func tearDown() {
         player.pause()
         rememberPosition()

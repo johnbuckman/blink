@@ -27,7 +27,7 @@ Keys: ⌘+ / ⌘= zoom in, ⌘− zoom out, ⌘0 fit, ⌘1 actual size, ⌘E edi
 * **Arrows:** turn on **Arrow** (⇧⌘A), then drag to draw an arrow. It curves gently outwards and is slightly see-through. Its colour is picked to stand out from what's under it, and differs from the other arrows' colours. Type straight away to label it: the label is written along the arrow and follows its curve, in black or white with a halo in the arrow's colour. A long label gets smaller, down to a readable minimum, and then wraps onto more lines. Return finishes the label, and ⌘Z takes arrows and labels back off. **Save** (⌘S) writes `name-arrows-1.jpg`, and a crop includes any arrows.
 * **Boxes:** turn on **Box** (⇧⌘B), then drag to draw a box. It works like an arrow (its own colour, see-through, ⌘Z), but its label goes over its top edge. Drag a corner to resize it, or its edge to move it.
 * **Preview** (pictures and PDFs) hands the file to Preview, for anything Blink doesn't do.
-* **STL 3D models:** drag to turn the model, scroll or pinch to zoom, Fit (⌘0) to go back to the opening view. Shows its size (mm) and triangle count. Binary and ASCII STL.
+* **STL 3D models:** drag to turn the model, scroll or pinch to zoom, Fit (⌘0) to go back to the opening view. Shows its size (mm) and triangle count. Binary and ASCII STL. Choose how it's lit at the bottom right: **Fast** (plain shading), **Shaded** (soft shadow on the floor, ambient occlusion) or **Studio** (three lights, crisper shadows).
 * **QuickTime** (videos) pauses Blink and hands the video to QuickTime Player. Videos open filling half the screen.
 * **Changing arrows:** click an arrow to select it: handles appear on both ends. Drag an end anywhere, even past the edge of the picture, for an arrow that comes in from outside. Drag the arrow's body to move it whole. Typing edits the selected arrow's label, and Delete on an empty label removes the arrow.
 * **Editable later:** a saved file remembers how it was made: the original's path, the part kept and each arrow, stored in an extended attribute. Reopen it while the original is still there, and the arrows and labels can be changed again; Save then updates that same file.
@@ -35,6 +35,25 @@ Keys: ⌘+ / ⌘= zoom in, ⌘− zoom out, ⌘0 fit, ⌘1 actual size, ⌘E edi
 * **Videos:** pausing puts up the current frame with Arrow chosen (Box and Crop work too), with the player controls hidden. Save writes the marked still next to the video (`clip-1m05.2s-arrows-1.jpg`), recording exactly which frame it is (time, frame number, frame rate and timecode), then puts the tools down and carries on playing.
 * **After saving:** the new file's full path is copied to the clipboard, ready to paste into a chat or a terminal.
 * **For AI readers:** every saved file says in plain words what was done, including the original's full path so the two can be compared. For example: "Made in Blink from the original picture /Users/me/Pictures/harbour-sunset.jpg (3000x2000 px): cropped to 1720x1265 px, taken from x 34, y 307 of the original. Arrow 1 (green) starts at (202, 126) and points at (783, 986), with the label "the boat" written along it." This text goes in the EXIF UserComment, TIFF ImageDescription, IPTC Caption and PNG Description fields.
+
+## blink render: any file to a picture
+
+`build.sh` also installs a `blink` command. `blink render` turns anything Blink can show into a picture, using the same viewers as its windows. That covers images, PDF pages, video frames, audio waveforms, STL models, GPX tracks on a map, Markdown, email, Word, Excel/CSV, text, and Office/iWork files (via Quick Look). It runs as its own short-lived process, so it never opens a window or takes focus.
+
+```
+blink render FILE... [-o OUT | -d DIR] [-w PX] [-h PX] [-f png|jpg|heic|avif|tiff|gif|bmp] [-q 0-1]
+             [--scale 2] [--page N] [--time SECONDS] [--look fast|shaded|studio] [--timeout 20]
+
+blink render part.stl --look studio -w 2000
+blink render report.pdf --page 3 -w 1200 -f jpg
+blink render clip.mov --time 12.5 -o frame.png
+blink render *.md -d previews -w 1000
+```
+
+* **Size:** pictures, video frames and PDF pages keep their shape: give one side, or both for the largest size that fits inside. Other files fill width × height (4:3 if only one side is given). The default is 1600 wide.
+* **Output:** without `-o`, `FILE.ext` becomes `FILE.ext.png`, so the original is never overwritten. It prints each picture's path, and exits 1 if any file failed.
+* **Other options:** `--page` picks a PDF page, `--time` a video frame (default: a tenth of the way in), `--look` how an STL model is lit, and `--scale` how big text is drawn (2 = Retina).
+* `blink FILE` with no `render` just opens the files in Blink.
 
 ## Edit in …
 

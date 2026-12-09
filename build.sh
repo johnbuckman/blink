@@ -129,4 +129,13 @@ pkill -x "$EXE" 2>/dev/null || true
 rm -rf "$DEST/$APP"
 cp -R "$APP" "$DEST/"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$DEST/$APP"
+# The `blink` command (blink render …), when installing into Applications.
+case "$DEST" in
+    /Applications*)
+        if [ -w /usr/local/bin ]; then
+            sed "s|/Applications/AI Apps/Blink.app|$DEST/$APP|" tools/blink > /usr/local/bin/blink
+            chmod +x /usr/local/bin/blink
+            echo "Command: /usr/local/bin/blink"
+        fi ;;
+esac
 echo "Done: $DEST/$APP"

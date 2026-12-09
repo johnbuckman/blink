@@ -1,0 +1,9 @@
+#!/bin/sh
+# `blink render FILE... [options]` turns files into pictures (see `blink render --help`).
+# `blink FILE...` opens files in the Blink app.
+APP="${BLINK_APP:-/Applications/AI Apps/Blink.app}"
+[ -d "$APP" ] || APP="/Applications/Blink.app"
+if [ "$1" = "render" ]; then
+    exec "$APP/Contents/MacOS/Blink" "$@"
+fi
+exec open -a "$APP" "$@"

@@ -180,6 +180,13 @@ func makeWebView(javaScript: Bool) -> WKWebView {
     func zoomOut() { zoom = max(zoom / 1.2, 0.3); web.pageZoom = zoom }
     func zoomToFit() { zoom = 1; web.pageZoom = 1 }
     func actualSize() { zoomToFit() }
+    func renderImage(_ request: any BlinkRenderRequest, completion: @escaping (CGImage?) -> Void) {
+        let px = request.size(natural: nil)
+        MainActor.assumeIsolated {
+            whenLoaded(web, timeout: request.timeout) { [container] in renderWithWebViews(container, pixels: px, completion: completion) }
+        }
+    }
+
     func didAppear() {}
     func tearDown() {}
 }

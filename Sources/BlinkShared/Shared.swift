@@ -40,6 +40,10 @@ import AppKit
     @objc optional var grabbedSeconds: Double { get }
     @objc optional var grabbedFrame: Int { get }
     @objc optional var frameRate: Double { get }
+    /// `blink render`: an image of the file for this request, once the content is ready.
+    /// The view is already in an off-screen window laid out at the request's size.
+    /// Viewers that draw the normal AppKit way can leave this out.
+    @objc optional func renderImage(_ request: any BlinkRenderRequest, completion: @escaping (CGImage?) -> Void)
 }
 
 /// Opens a file in Blink (a new window), from either image.

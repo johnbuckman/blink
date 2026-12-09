@@ -99,6 +99,16 @@ li:has(> input[type=checkbox]) { list-style: none; } li > input[type=checkbox] {
         split.setPosition(split.bounds.width * 0.45, ofDividerAt: 0)
     }
 
+    func renderImage(_ request: any BlinkRenderRequest, completion: @escaping (CGImage?) -> Void) {
+        sourceScroll.isHidden = true
+        split.adjustSubviews()
+        split.layoutSubtreeIfNeeded()
+        let px = request.size(natural: nil)
+        MainActor.assumeIsolated {
+            whenLoaded(web, timeout: request.timeout) { [split] in renderWithWebViews(split, pixels: px, completion: completion) }
+        }
+    }
+
     func tearDown() {
         watcher?.cancel()
         watcher = nil

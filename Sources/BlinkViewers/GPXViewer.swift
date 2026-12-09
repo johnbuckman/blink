@@ -246,6 +246,41 @@ final class OSMTileOverlay: MKTileOverlay {
         stats.isHidden = stats.stringValue.isEmpty
     }
 
+    func renderImage(_ request: any BlinkRenderRequest, completion: @escaping (CGImage?) -> Void) {
+        let px = request.size(natural: nil)
+        let options = MKMapSnapshotter.Options()
+        options.size = request.points(px)
+        if !routeRect.isNull {
+            let pad = max(routeRect.size.width, routeRect.size.height) * 0.08
+            options.mapRect = map.mapRectThatFits(routeRect.insetBy(dx: -pad, dy: -pad))
+        }
+        options.mapType = .standard
+        options.pointOfInterestFilter = .excludingAll
+        let tracks = gpx.tracks
+        MKMapSnapshotter(options: options).start { snapshot, _ in
+            guard let snapshot else { return completion(nil) }
+            let image = snapshot.image
+            let out = NSImage(size: image.size)
+            out.lockFocusFlipped(true)
+            image.draw(in: NSRect(origin: .zero, size: image.size), from: .zero, operation: .copy, fraction: 1,
+                       respectFlipped: true, hints: nil)
+            NSColor(red: 0.9, green: 0.1, blue: 0.35, alpha: 0.9).setStroke()
+            for seg in tracks where seg.count > 1 {
+                let path = NSBezierPath()
+                path.lineWidth = 4
+                path.lineJoinStyle = .round
+                path.lineCapStyle = .round
+                for (i, p) in seg.enumerated() {
+                    let pt = snapshot.point(for: p.coordinate)
+                    if i == 0 { path.move(to: pt) } else { path.line(to: pt) }
+                }
+                path.stroke()
+            }
+            out.unlockFocus()
+            completion(cgImage(out, pixels: px))
+        }
+    }
+
     func didAppear() { zoomToFit() }
     func tearDown() { map.delegate = nil }
 

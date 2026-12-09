@@ -51,6 +51,20 @@ import BlinkShared
         wave.window?.contentMinSize = NSSize(width: 360, height: 120)
     }
 
+    override func renderImage(_ request: any BlinkRenderRequest, completion: @escaping (CGImage?) -> Void) {
+        let deadline = Date().addingTimeInterval(request.timeout)
+        func check() {
+            if !wave.peaks.isEmpty || Date() > deadline {
+                wave.zoomAll()
+                wave.layoutSubtreeIfNeeded()
+                completion(renderView(wave, pixels: request.size(natural: NSSize(width: 1600, height: 400))))
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { check() }
+            }
+        }
+        check()
+    }
+
     override func tearDown() {
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
