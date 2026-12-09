@@ -1,6 +1,7 @@
 import AppKit
 import ImageIO
 import UniformTypeIdentifiers
+import AVFoundation
 import BlinkShared
 
 /// `blink render`: every kind of file Blink can show, turned into a picture, using the
@@ -28,7 +29,16 @@ import BlinkShared
           --scale S         pixels per point for text and controls (default 2 = Retina)
           --page N          PDF page, from 1 (default 1)
           --time S          video: seconds in (default: a tenth of the way through)
-          --look L          STL: fast, shaded or studio (default: as last chosen in Blink)
+          --look L          STL: fast, shaded, studio or photo (ray traced); default: as last
+                            chosen in Blink
+      --material M      STL: grey, clay, plastic, metal, or a colour as #RRGGBB
+      --backdrop B      STL: dark or light (a pale studio floor with no horizon)
+      --edges           STL: thin lines on sharp edges (not in the photo look)
+      --samples N       STL photo look: rays per pixel (default 256; more = smoother, slower)
+      --spin            STL: a turntable video of the model turning once, as mp4 (default),
+                        mov or gif
+      --seconds S       --spin: length (default 6)
+      --fps N           --spin: frames per second (default 30)
           --timeout S       wait this long for web pages, maps, Quick Look (default 20)
           --help
 
@@ -36,7 +46,8 @@ import BlinkShared
     Prints each picture's path; exits 1 if any file failed.
 
     examples:
-      blink render part.stl --look studio -w 2000
+      blink render part.stl --look photo --material clay --backdrop light -w 2000
+      blink render part.stl --spin --look studio -w 1280 -o part.mp4
       blink render report.pdf --page 3 -w 1200 -f jpg
       blink render clip.mov --time 12.5 -o frame.png
       blink render *.md -d previews -w 1000
@@ -49,6 +60,9 @@ import BlinkShared
     private static var quality = 0.9
     private static let request = RenderRequest()
     private static var failures = 0
+    private static var spin = false
+    private static var seconds = 6.0
+    private static var fps = 30.0
     /// Keeps the current viewer and its off-screen window alive while it renders.
     private static var current: (Viewer, NSWindow)?
 
@@ -96,8 +110,18 @@ import BlinkShared
             case "--time": request.time = number(a)
             case "--look":
                 let l = value(a).lowercased()
-                guard ["fast", "shaded", "studio"].contains(l) else { fail("--look: fast, shaded or studio") }
+                guard ["fast", "shaded", "studio", "photo"].contains(l) else { fail("--look: fast, shaded, studio or photo") }
                 request.look = l
+            case "--material": request.options["material"] = value(a)
+            case "--backdrop":
+                let b = value(a).lowercased()
+                guard ["dark", "light"].contains(b) else { fail("--backdrop: dark or light") }
+                request.options["backdrop"] = b
+            case "--edges": request.options["edges"] = "1"
+            case "--samples": request.options["samples"] = String(max(Int(number(a)), 1))
+            case "--spin": spin = true
+            case "--seconds": seconds = max(number(a), 0.5)
+            case "--fps": fps = min(max(number(a), 1), 60)
             case "--timeout": request.timeout = number(a)
             default:
                 if a.hasPrefix("-") { fail("unknown option \(a) (see --help)") }
@@ -108,10 +132,14 @@ import BlinkShared
         if inputs.isEmpty { print(usage); exit(2) }
         if output != nil, inputs.count > 1 { fail("-o takes one input; use -d for several") }
         if format.isEmpty { format = output?.pathExtension.lowercased() ?? "" }
-        if format.isEmpty { format = "png" }
+        if format.isEmpty { format = spin ? "mp4" : "png" }
         if format == "jpeg" { format = "jpg" }
         if format == "tif" { format = "tiff" }
-        guard formats[format] != nil else { fail("can't write '\(format)': use png, jpg, heic, avif, tiff, gif or bmp") }
+        if spin {
+            guard ["mp4", "mov", "gif"].contains(format) else { fail("--spin writes mp4, mov or gif") }
+        } else {
+            guard formats[format] != nil else { fail("can't write '\(format)': use png, jpg, heic, avif, tiff, gif or bmp") }
+        }
         if let outdir {
             try? FileManager.default.createDirectory(at: outdir, withIntermediateDirectories: true)
         }
@@ -137,6 +165,10 @@ import BlinkShared
             return next()
         }
         let kind = FileKind.of(url)
+        if spin, kind != .model {
+            report(url, nil, "--spin is for STL models")
+            return next()
+        }
         if kind == .image {
             report(url, renderImageFile(url), "can't read this picture")
             return next()
@@ -154,6 +186,11 @@ import BlinkShared
         viewer.view.layoutSubtreeIfNeeded()
         viewer.didAppear()
         current = (viewer, window)
+
+        if spin {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { turntable(url, viewer: viewer, canvas: canvas) }
+            return
+        }
 
         var finished = false
         let timeout = DispatchWorkItem {
@@ -173,6 +210,88 @@ import BlinkShared
                 DispatchQueue.main.async { next() }
             }
         }
+    }
+
+    // MARK: Turntable videos
+
+    /// Renders the model turning once around, frame by frame, then writes the video.
+    private static func turntable(_ url: URL, viewer: Viewer, canvas: NSSize) {
+        let count = max(Int((seconds * fps).rounded()), 2)
+        var frames: [CGImage] = []
+        let started = Date()
+        func frame(_ i: Int) {
+            guard i < count else { return writeVideo(url, frames: frames) }
+            request.angle = 360 * Double(i) / Double(count)
+            viewer.renderImage(request, canvas: canvas) { image in
+                guard let image else { return report(url, nil, "couldn't render frame \(i + 1)"); }
+                frames.append(image)
+                if i == 0 || (i + 1) % 30 == 0 {
+                    let left = Date().timeIntervalSince(started) / Double(i + 1) * Double(count - i - 1)
+                    FileHandle.standardError.write(Data("blink render: frame \(i + 1)/\(count), about \(Int(left)) s left\n".utf8))
+                }
+                DispatchQueue.main.async { frame(i + 1) }
+            }
+        }
+        frame(0)
+    }
+
+    private static func outputURL(for url: URL) -> URL {
+        output ?? (outdir ?? url.deletingLastPathComponent()).appendingPathComponent(url.lastPathComponent + "." + format)
+    }
+
+    private static func writeVideo(_ url: URL, frames: [CGImage]) {
+        let out = outputURL(for: url)
+        try? FileManager.default.removeItem(at: out)
+        func done(_ ok: Bool) {
+            if ok { print(out.path) } else {
+                failures += 1
+                FileHandle.standardError.write(Data("blink render: can't write \(out.path)\n".utf8))
+            }
+            DispatchQueue.main.async { next() }
+        }
+        guard let first = frames.first else { return done(false) }
+        if format == "gif" {
+            guard let dest = CGImageDestinationCreateWithURL(out as CFURL, "com.compuserve.gif" as CFString, frames.count, nil)
+            else { return done(false) }
+            CGImageDestinationSetProperties(dest, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
+            let props = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 1 / fps]] as CFDictionary
+            for f in frames { CGImageDestinationAddImage(dest, f, props) }
+            return done(CGImageDestinationFinalize(dest))
+        }
+        // H.264 wants even sizes.
+        let w = first.width & ~1, h = first.height & ~1
+        guard let writer = try? AVAssetWriter(outputURL: out, fileType: format == "mov" ? .mov : .mp4) else { return done(false) }
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: w, AVVideoHeightKey: h,
+            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: max(w * h * 8, 4_000_000)],
+        ])
+        input.expectsMediaDataInRealTime = false
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: w, kCVPixelBufferHeightKey as String: h,
+        ])
+        writer.add(input)
+        guard writer.startWriting() else { return done(false) }
+        writer.startSession(atSourceTime: .zero)
+        for (i, f) in frames.enumerated() {
+            while !input.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.005) }
+            guard let pool = adaptor.pixelBufferPool else { return done(false) }
+            var buffer: CVPixelBuffer?
+            CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
+            guard let buffer else { return done(false) }
+            CVPixelBufferLockBaseAddress(buffer, [])
+            if let ctx = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: w, height: h, bitsPerComponent: 8,
+                                   bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                   bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) {
+                ctx.setFillColor(.white)
+                ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+                ctx.draw(f, in: CGRect(x: 0, y: 0, width: w, height: h))
+            }
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+            adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: CMTimeScale(fps.rounded())))
+        }
+        input.markAsFinished()
+        writer.finishWriting { DispatchQueue.main.async { done(writer.status == .completed) } }
     }
 
     /// Pictures straight through ImageIO: upright (EXIF rotation applied), first frame
@@ -232,5 +351,7 @@ final class RenderRequest: NSObject, BlinkRenderRequest {
     var page = 1
     var time: Double = -1
     var look: String?
+    var angle: Double = 0
+    var options: [String: String] = [:]
     var timeout: Double = 20
 }

@@ -27,7 +27,11 @@ Keys: ⌘+ / ⌘= zoom in, ⌘− zoom out, ⌘0 fit, ⌘1 actual size, ⌘E edi
 * **Arrows:** turn on **Arrow** (⇧⌘A), then drag to draw an arrow. It curves gently outwards and is slightly see-through. Its colour is picked to stand out from what's under it, and differs from the other arrows' colours. Type straight away to label it: the label is written along the arrow and follows its curve, in black or white with a halo in the arrow's colour. A long label gets smaller, down to a readable minimum, and then wraps onto more lines. Return finishes the label, and ⌘Z takes arrows and labels back off. **Save** (⌘S) writes `name-arrows-1.jpg`, and a crop includes any arrows.
 * **Boxes:** turn on **Box** (⇧⌘B), then drag to draw a box. It works like an arrow (its own colour, see-through, ⌘Z), but its label goes over its top edge. Drag a corner to resize it, or its edge to move it.
 * **Preview** (pictures and PDFs) hands the file to Preview, for anything Blink doesn't do.
-* **STL 3D models:** drag to turn the model, scroll or pinch to zoom, Fit (⌘0) to go back to the opening view. Shows its size (mm) and triangle count. Binary and ASCII STL. Choose how it's lit at the bottom right: **Fast** (plain shading), **Shaded** (soft shadow on the floor, ambient occlusion) or **Studio** (three lights, crisper shadows).
+* **STL 3D models:** drag to turn the model, scroll or pinch to zoom, Fit (⌘0) to go back to the opening view. Shows its size (mm) and triangle count. Binary and ASCII STL. The controls at the bottom right pick:
+  * **How it's lit:** **Fast** (plain shading), **Shaded** (soft shadow on the floor, ambient occlusion), **Studio** (three lights, crisper shadows) or **Photo**: ray traced on the GPU (Metal ray tracing, Apple silicon), with real soft shadows, light bouncing between surfaces and reflections. Photo sharpens over a second or two each time the model stops moving.
+  * **What it's made of:** grey, clay, white plastic, metal, or any colour.
+  * **The backdrop:** dark, or light (a pale studio floor that fades away with no horizon line).
+  * **Edges:** thin lines on sharp edges, like a technical drawing (not in Photo).
 * **QuickTime** (videos) pauses Blink and hands the video to QuickTime Player. Videos open filling half the screen.
 * **Changing arrows:** click an arrow to select it: handles appear on both ends. Drag an end anywhere, even past the edge of the picture, for an arrow that comes in from outside. Drag the arrow's body to move it whole. Typing edits the selected arrow's label, and Delete on an empty label removes the arrow.
 * **Editable later:** a saved file remembers how it was made: the original's path, the part kept and each arrow, stored in an extended attribute. Reopen it while the original is still there, and the arrows and labels can be changed again; Save then updates that same file.
@@ -42,9 +46,12 @@ Keys: ⌘+ / ⌘= zoom in, ⌘− zoom out, ⌘0 fit, ⌘1 actual size, ⌘E edi
 
 ```
 blink render FILE... [-o OUT | -d DIR] [-w PX] [-h PX] [-f png|jpg|heic|avif|tiff|gif|bmp] [-q 0-1]
-             [--scale 2] [--page N] [--time SECONDS] [--look fast|shaded|studio] [--timeout 20]
+             [--scale 2] [--page N] [--time SECONDS] [--timeout 20]
+             [--look fast|shaded|studio|photo] [--material M] [--backdrop dark|light] [--edges]
+             [--samples N] [--spin [--seconds 6] [--fps 30]]
 
-blink render part.stl --look studio -w 2000
+blink render part.stl --look photo --material clay --backdrop light -w 2000
+blink render part.stl --spin --look studio -o part.mp4
 blink render report.pdf --page 3 -w 1200 -f jpg
 blink render clip.mov --time 12.5 -o frame.png
 blink render *.md -d previews -w 1000
@@ -52,7 +59,8 @@ blink render *.md -d previews -w 1000
 
 * **Size:** pictures, video frames and PDF pages keep their shape: give one side, or both for the largest size that fits inside. Other files fill width × height (4:3 if only one side is given). The default is 1600 wide.
 * **Output:** without `-o`, `FILE.ext` becomes `FILE.ext.png`, so the original is never overwritten. It prints each picture's path, and exits 1 if any file failed.
-* **Other options:** `--page` picks a PDF page, `--time` a video frame (default: a tenth of the way in), `--look` how an STL model is lit, and `--scale` how big text is drawn (2 = Retina).
+* **Other options:** `--page` picks a PDF page, `--time` a video frame (default: a tenth of the way in), and `--scale` how big text is drawn (2 = Retina).
+* **STL models:** `--look fast|shaded|studio|photo`, `--material grey|clay|plastic|metal|#RRGGBB`, `--backdrop dark|light`, `--edges`, and `--samples N` for Photo (default 256). `--spin` makes a turntable video instead, the model turning once: mp4 (default), mov or gif, with `--seconds` (default 6) and `--fps` (default 30). For example `blink render part.stl --spin --look photo --material metal -o part.mp4`.
 * `blink FILE` with no `render` just opens the files in Blink.
 
 ## Edit in …

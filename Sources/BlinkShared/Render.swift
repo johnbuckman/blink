@@ -13,8 +13,13 @@ import AppKit
     var page: Int { get }
     /// Video: seconds into it; negative = a tenth of the way through.
     var time: Double { get }
-    /// STL: "fast", "shaded" or "studio"; nil = the look last chosen in the window.
+    /// STL: "fast", "shaded", "studio" or "photo"; nil = the look last chosen in the window.
     var look: String? { get }
+    /// STL: degrees to turn the model about its vertical axis from the opening view (turntable videos).
+    var angle: Double { get }
+    /// Viewer-specific settings by name. STL: "material" (grey, clay, plastic, metal or
+    /// #RRGGBB), "backdrop" (dark or light), "edges" ("1"), "samples" (Photo look).
+    var options: [String: String] { get }
     /// How long to wait for slow content (web pages, maps, Quick Look), seconds.
     var timeout: Double { get }
 }
