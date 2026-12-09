@@ -734,7 +734,7 @@ private final class PhotoView: MTKView {
         if wanted == .photo, let tracer = makeTracer() {
             tracer.scene = tracerScene
             let cam = STLPathTracer.Camera(transform: cameraNode.simdWorldTransform, fovDegrees: Float(homeFOV))
-            let samples = Int(o["samples"] ?? "") ?? 256
+            let samples = Int(o["samples"] ?? "") ?? 384
             return completion(tracer.render(width: Int(px.width), height: Int(px.height), camera: cam,
                                             total: max(samples, 1), seconds: request.timeout))
         }

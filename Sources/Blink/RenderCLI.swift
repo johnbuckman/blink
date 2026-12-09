@@ -34,7 +34,7 @@ import BlinkShared
       --material M      STL: grey, clay, plastic, metal, or a colour as #RRGGBB
       --backdrop B      STL: dark or light (a pale studio floor with no horizon)
       --edges           STL: thin lines on sharp edges (not in the photo look)
-      --samples N       STL photo look: rays per pixel (default 256; more = smoother, slower)
+      --samples N       STL photo look: rays per pixel (default 384; more = smoother, slower)
       --spin            STL: a turntable video of the model turning once, as mp4 (default),
                         mov or gif
       --seconds S       --spin: length (default 6)

@@ -392,7 +392,7 @@ final class STLPathTracer {
                     through *= mix(float3(1), albedo, metal);
                     // A broad sheen (clay, grey) is lit like a matte surface: aim at the
                     // softboxes rather than hoping to hit them, or they speckle.
-                    matteBefore = rough >= 0.45;
+                    matteBefore = rough >= 0.35;
                     if (matteBefore) colour += through * envLight(p, n, u, env, cdf, accel, s);
                 } else {
                     through *= albedo;

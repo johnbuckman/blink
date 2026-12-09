@@ -60,7 +60,7 @@ blink render *.md -d previews -w 1000
 * **Size:** pictures, video frames and PDF pages keep their shape: give one side, or both for the largest size that fits inside. Other files fill width × height (4:3 if only one side is given). The default is 1600 wide.
 * **Output:** without `-o`, `FILE.ext` becomes `FILE.ext.png`, so the original is never overwritten. It prints each picture's path, and exits 1 if any file failed.
 * **Other options:** `--page` picks a PDF page, `--time` a video frame (default: a tenth of the way in), and `--scale` how big text is drawn (2 = Retina).
-* **STL models:** `--look fast|shaded|studio|photo`, `--material grey|clay|plastic|metal|#RRGGBB`, `--backdrop dark|light`, `--edges`, and `--samples N` for Photo (default 256). `--spin` makes a turntable video instead, the model turning once: mp4 (default), mov or gif, with `--seconds` (default 6) and `--fps` (default 30). For example `blink render part.stl --spin --look photo --material metal -o part.mp4`.
+* **STL models:** `--look fast|shaded|studio|photo`, `--material grey|clay|plastic|metal|#RRGGBB`, `--backdrop dark|light`, `--edges`, and `--samples N` for Photo (default 384). `--spin` makes a turntable video instead, the model turning once: mp4 (default), mov or gif, with `--seconds` (default 6) and `--fps` (default 30). For example `blink render part.stl --spin --look photo --material metal -o part.mp4`.
 * `blink FILE` with no `render` just opens the files in Blink.
 
 ## Edit in …
