@@ -17,8 +17,10 @@ NOTARY_PROFILE="${BLINK_NOTARY_PROFILE:-}"   # a `notarytool store-credentials` 
 
 echo "== Building =="
 swift build -c release --arch arm64
-BIN=".build/arm64-apple-macosx/release/$EXE"
-[ -f "$BIN" ] || BIN=".build/release/$EXE"
+# Ask SwiftPM where it put the products: newer toolchains moved them (.build/out/Products/Release),
+# and a stale copy in the old folder would otherwise be packaged without complaint.
+BIN="$(swift build -c release --arch arm64 --show-bin-path)/$EXE"
+[ -f "$BIN" ] || { echo "No $EXE at $BIN" >&2; exit 1; }
 
 APP="$APP_NAME.app"
 echo "== Assembling $APP =="
@@ -70,6 +72,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
         $(doctype Text public.plain-text)
         $(doctype Word public.rtf com.microsoft.word.doc org.openxmlformats.wordprocessingml.document)
         $(doctype Source com.netscape.javascript-source org.tcl.tcl-source com.aolserver.adp)
+        $(doctype "3D Model" public.standard-tesselated-geometry-format)
     </array>
     <key>UTImportedTypeDeclarations</key>
     <array>

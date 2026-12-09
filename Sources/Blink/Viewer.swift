@@ -73,7 +73,7 @@ extension Viewer {
 }
 
 enum FileKind {
-    case image, pdf, csv, xlsx, word, email, spreadsheet, gpx, video, audio, text, markdown
+    case image, pdf, csv, xlsx, word, email, spreadsheet, gpx, video, audio, text, markdown, model
 
     /// Decided from the extension first; files with no (or an unknown) extension
     /// are sniffed, which is how John's extensionless `…_GPX` downloads open.
@@ -93,6 +93,7 @@ enum FileKind {
              "mp2", "ac3", "eac3", "amr", "au", "snd", "w64":
             return .audio
         case "md", "markdown", "mdown": return .markdown
+        case "stl": return .model
         case "txt", "text", "log", "adp", "tcl", "js", "json", "xml", "sh", "py", "css": return .text
         default: return sniff(url)
         }
@@ -134,6 +135,7 @@ enum FileKind {
         case .video: return PluginViewer.make("BlinkVideoViewer", url)
         case .audio: return PluginViewer.make("BlinkAudioViewer", url)
         case .markdown: return PluginViewer.make("BlinkMarkdownViewer", url)
+        case .model: return PluginViewer.make("BlinkSTLViewer", url)
         }
     }
 }
