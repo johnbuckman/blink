@@ -315,6 +315,7 @@ enum STLLook: Int, CaseIterable {
         lookControl.target = self
         lookControl.action = #selector(lookChanged(_:))
         lookControl.controlSize = .small
+        lookControl.appearance = NSAppearance(named: .darkAqua)   // readable on the dark scene in light mode too
         lookControl.setToolTip("Fast: plain shading. Shaded: soft shadow and ambient occlusion. Studio: three lights, crisper shadows.",
                                forSegment: 0)
         for v in [scnView, info, lookControl] as [NSView] {
