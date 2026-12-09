@@ -172,36 +172,104 @@ enum STLLook: Int, CaseIterable {
 
 /// What the model looks made of.
 enum STLFinish: String, CaseIterable {
-    case grey, clay, plastic, metal, colour
+    case grey, clay, plastic, rubber, metal, anodised, glass, resin, colour
 
     var title: String {
         switch self {
         case .grey: "Grey"
         case .clay: "Clay"
         case .plastic: "White plastic"
+        case .rubber: "Rubber"
         case .metal: "Metal"
+        case .anodised: "Anodised"
+        case .glass: "Glass"
+        case .resin: "Resin"
         case .colour: "Colour…"
         }
     }
 
-    /// sRGB colour, roughness, metalness.
-    func material(colour: NSColor) -> (NSColor, Float, Float) {
+    /// sRGB colour, roughness, metalness, kind. Anodised and Colour use the chosen colour.
+    func material(colour: NSColor) -> (NSColor, Float, Float, STLMaterial.Kind) {
         switch self {
-        case .grey: (NSColor(srgbRed: 0.62, green: 0.64, blue: 0.68, alpha: 1), 0.5, 0)
-        case .clay: (NSColor(srgbRed: 0.80, green: 0.73, blue: 0.66, alpha: 1), 0.9, 0)
-        case .plastic: (NSColor(srgbRed: 0.86, green: 0.86, blue: 0.85, alpha: 1), 0.3, 0)
-        case .metal: (NSColor(srgbRed: 0.86, green: 0.87, blue: 0.89, alpha: 1), 0.28, 1)
-        case .colour: (colour, 0.4, 0)
+        case .grey: (NSColor(srgbRed: 0.62, green: 0.64, blue: 0.68, alpha: 1), 0.5, 0, .opaque)
+        case .clay: (NSColor(srgbRed: 0.80, green: 0.73, blue: 0.66, alpha: 1), 0.9, 0, .opaque)
+        case .plastic: (NSColor(srgbRed: 0.86, green: 0.86, blue: 0.85, alpha: 1), 0.3, 0, .opaque)
+        case .rubber: (NSColor(srgbRed: 0.10, green: 0.10, blue: 0.11, alpha: 1), 0.85, 0, .opaque)
+        case .metal: (NSColor(srgbRed: 0.86, green: 0.87, blue: 0.89, alpha: 1), 0.28, 1, .opaque)
+        case .anodised: (colour, 0.22, 1, .opaque)
+        case .glass: (NSColor(srgbRed: 0.90, green: 0.97, blue: 0.95, alpha: 1), 0.02, 0, .glass)
+        case .resin: (NSColor(srgbRed: 0.98, green: 0.82, blue: 0.55, alpha: 1), 0.25, 0, .resin)
+        case .colour: (colour, 0.4, 0, .opaque)
+        }
+    }
+
+    var usesColour: Bool { self == .colour || self == .anodised }
+}
+
+/// Where the camera looks from.
+enum STLView: String, CaseIterable {
+    case threeQuarter = "iso", front, back, left, right, top
+
+    var title: String {
+        switch self {
+        case .threeQuarter: "Three-quarter"
+        case .front: "Front"
+        case .back: "Back"
+        case .left: "Left"
+        case .right: "Right"
+        case .top: "Top"
+        }
+    }
+
+    /// Direction from the model to the camera, in SceneKit's Y-up world (the model's
+    /// front, -Y in the file, faces +Z here).
+    var direction: SIMD3<Float> {
+        switch self {
+        case .threeQuarter: simd_normalize(SIMD3(0.55, 0.45, 0.70))
+        case .front: SIMD3(0, 0.0001, 1)
+        case .back: SIMD3(0, 0.0001, -1)
+        case .left: SIMD3(-1, 0.0001, 0)
+        case .right: SIMD3(1, 0.0001, 0)
+        case .top: SIMD3(0, 1, 0.0001)
         }
     }
 }
 
-/// The finish, backdrop and edge lines, remembered between windows.
+/// Which way the section cut slices, through the middle of the model.
+enum STLSection: String, CaseIterable {
+    case off, x, y, z
+
+    var title: String {
+        switch self {
+        case .off: "No cut"
+        case .x: "Cut across X (width)"
+        case .y: "Cut across Y (depth)"
+        case .z: "Cut across Z (height)"
+        }
+    }
+
+    /// The half taken away, as a world-space normal: the half facing the opening view.
+    var plane: SIMD3<Float> {
+        switch self {
+        case .off: .zero
+        case .x: SIMD3(1, 0, 0)
+        case .y: SIMD3(0, 0, 1)
+        case .z: SIMD3(0, 1, 0)
+        }
+    }
+}
+
+/// The finish, backdrop, lighting and other choices, remembered between windows.
 struct STLStyle {
     var finish = STLFinish.grey
     var colour = NSColor(srgbRed: 0.85, green: 0.3, blue: 0.2, alpha: 1)
     var lightBackdrop = false
     var edges = false
+    var lighting = STLLighting.studio
+    var ortho = false
+    var depthOfField = false
+    var glossyFloor = false
+    var section = STLSection.off
 
     static var saved: STLStyle {
         get {
@@ -211,7 +279,11 @@ struct STLStyle {
             if let hex = d.string(forKey: "STLColour"), let c = Self.colour(hex: hex) { s.colour = c }
             s.lightBackdrop = d.string(forKey: "STLBackdrop") == "light"
             s.edges = d.bool(forKey: "STLEdges")
-            return s
+            s.lighting = STLLighting(rawValue: d.string(forKey: "STLLighting") ?? "") ?? .studio
+            s.ortho = d.bool(forKey: "STLOrtho")
+            s.depthOfField = d.bool(forKey: "STLDepthOfField")
+            s.glossyFloor = d.bool(forKey: "STLGlossyFloor")
+            return s                                 // the section cut isn't remembered
         }
         set {
             let d = UserDefaults.standard
@@ -219,6 +291,10 @@ struct STLStyle {
             d.set(Self.hex(newValue.colour), forKey: "STLColour")
             d.set(newValue.lightBackdrop ? "light" : "dark", forKey: "STLBackdrop")
             d.set(newValue.edges, forKey: "STLEdges")
+            d.set(newValue.lighting.rawValue, forKey: "STLLighting")
+            d.set(newValue.ortho, forKey: "STLOrtho")
+            d.set(newValue.depthOfField, forKey: "STLDepthOfField")
+            d.set(newValue.glossyFloor, forKey: "STLGlossyFloor")
         }
     }
 
@@ -247,8 +323,8 @@ private final class PhotoView: MTKView {
 /// An STL model to turn around: drag to rotate, scroll or pinch to zoom, ⌥-drag (or
 /// two-finger drag) to move it. Fit (⌘0) puts it back to the opening view. Z is up, as
 /// in slicers and CAD. The controls at the bottom right pick the finish, the backdrop,
-/// edge lines and how it's lit (all remembered).
-@objc(BlinkSTLViewer) final class STLViewer: NSObject, BlinkPlugin, MTKViewDelegate {
+/// the options (view, lighting, cut, edges…) and how it's drawn, all remembered.
+@objc(BlinkSTLViewer) final class STLViewer: NSObject, BlinkPlugin, MTKViewDelegate, NSMenuDelegate {
     private let container = NSView()
     private let scnView = SCNView()
     private let info = NSTextField(labelWithString: "")
@@ -256,7 +332,7 @@ private final class PhotoView: MTKView {
                                                  target: nil, action: nil)
     private let finishPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let backdropPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let edgesBox = NSButton(checkboxWithTitle: "Edges", target: nil, action: nil)
+    private let optionsButton = NSPopUpButton(frame: .zero, pullsDown: true)
     private var photoView: PhotoView?
     private let scene = SCNScene()
     private let cameraNode = SCNNode()
@@ -264,11 +340,12 @@ private final class PhotoView: MTKView {
     private var modelNode: SCNNode?
     private var edgeNode: SCNNode?
     private var mesh: STLMesh?
+    private var size = SIMD3<Float>(1, 1, 1)
     /// Lights and floor added for the current look, removed when it changes.
     private var lookNodes: [SCNNode] = []
-    private var homeTransform = SCNMatrix4Identity
     private var homeFOV: CGFloat = 35
     private var homeDistance: CGFloat = 1
+    private var view3D = STLView.threeQuarter
     private var radius: CGFloat = 1
     private var floorY: CGFloat = 0
     private(set) var look = STLLook.fast
@@ -297,7 +374,7 @@ private final class PhotoView: MTKView {
         }
         self.mesh = mesh
         let (lo, hi) = mesh.bounds
-        let size = hi - lo
+        size = hi - lo
         let centre = (lo + hi) / 2
 
         material.isDoubleSided = true          // open or inside-out meshes still show
@@ -323,12 +400,9 @@ private final class PhotoView: MTKView {
         camera.zFar = Double(radius) * 100
         cameraNode.camera = camera
         homeDistance = radius / sin(homeFOV / 2 * .pi / 180) * 0.9
-        let dir = simd_normalize(SIMD3<Float>(0.55, 0.45, 0.70))
-        cameraNode.position = SCNVector3(CGFloat(dir.x) * homeDistance, CGFloat(dir.y) * homeDistance, CGFloat(dir.z) * homeDistance)
-        cameraNode.look(at: SCNVector3Zero)
         scene.rootNode.addChildNode(cameraNode)
         scnView.pointOfView = cameraNode
-        homeTransform = cameraNode.transform
+        setView(.threeQuarter)
 
         let f = NumberFormatter()
         f.numberStyle = .decimal
@@ -340,36 +414,96 @@ private final class PhotoView: MTKView {
         apply(STLLook.saved)
     }
 
+    // MARK: Camera
+
+    /// The camera transform looking at the model from `v`, at the distance that fits it.
+    private func transform(for v: STLView) -> simd_float4x4 {
+        let node = SCNNode()
+        let d = v.direction * Float(homeDistance)
+        node.simdPosition = d
+        node.simdLook(at: .zero, up: v == .top ? SIMD3(0, 0, -1) : SIMD3(0, 1, 0), localFront: SIMD3(0, 0, -1))
+        return node.simdTransform
+    }
+
+    private func setView(_ v: STLView) {
+        view3D = v
+        scnView.pointOfView = cameraNode
+        cameraNode.simdTransform = transform(for: v)
+        cameraNode.camera?.fieldOfView = homeFOV
+        applyProjection()
+    }
+
+    private func applyProjection() {
+        guard let camera = cameraNode.camera else { return }
+        camera.usesOrthographicProjection = style.ortho
+        camera.orthographicScale = Double(radius) * 1.15
+    }
+
+    /// The camera as the path tracer sees it.
+    private func tracerCamera(_ node: SCNNode) -> STLPathTracer.Camera {
+        let cam = node.camera
+        let ortho = cam?.usesOrthographicProjection == true ? Float(cam!.orthographicScale) : 0
+        return STLPathTracer.Camera(transform: node.presentation.simdWorldTransform,
+                                    fovDegrees: Float(cam?.fieldOfView ?? homeFOV), orthoHalfHeight: ortho)
+    }
+
     // MARK: Looks
 
     /// The material as linear colour, for the path tracer.
     private var tracerMaterial: STLMaterial {
-        let (c, rough, metal) = style.finish.material(colour: style.colour)
+        let (c, rough, metal, kind) = style.finish.material(colour: style.colour)
         let s = c.usingColorSpace(.sRGB) ?? c
         func lin(_ v: CGFloat) -> Float { let x = Float(v); return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4) }
         return STLMaterial(albedo: SIMD3(lin(s.redComponent), lin(s.greenComponent), lin(s.blueComponent)),
-                           roughness: rough, metalness: metal)
+                           roughness: rough, metalness: metal, kind: kind)
     }
 
+    private var transparentRender = false
+
     private var tracerScene: STLPathTracer.Scene {
-        STLPathTracer.Scene(material: tracerMaterial, floorY: Float(floorY), radius: Float(radius),
-                            backdrop: style.lightBackdrop ? SIMD3(repeating: 0.68) : SIMD3(repeating: 0.032),
-                            floorAlbedo: style.lightBackdrop ? SIMD3(repeating: 0.8) : SIMD3(repeating: 0.06),
-                            lightBackdrop: style.lightBackdrop)
+        var s = STLPathTracer.Scene(material: tracerMaterial, floorY: Float(floorY), radius: Float(radius),
+                                    backdrop: style.lightBackdrop ? SIMD3(repeating: 0.68) : SIMD3(repeating: 0.032),
+                                    floorAlbedo: style.lightBackdrop ? SIMD3(repeating: 0.8) : SIMD3(repeating: 0.06),
+                                    lightBackdrop: style.lightBackdrop)
+        s.glossyFloor = style.glossyFloor
+        s.section = style.section.plane
+        s.transparent = transparentRender
+        s.depthOfField = style.depthOfField ? 1 : 0
+        return s
     }
 
     /// Builds the path tracer the first time the Photo look is used.
     private func makeTracer() -> STLPathTracer? {
-        if let tracer { tracer.scene = tracerScene; return tracer }
+        if let tracer {
+            tracer.scene = tracerScene
+            tracer.setLighting(style.lighting)
+            return tracer
+        }
         guard !tracerFailed, let mesh, let modelNode else { return nil }
         let m = modelNode.simdWorldTransform
         let world = mesh.vertices.map { v -> SIMD3<Float> in
             let p = m * SIMD4(v, 1)
             return SIMD3(p.x, p.y, p.z)
         }
-        tracer = STLPathTracer(worldVertices: world, scene: tracerScene)
+        tracer = STLPathTracer(worldVertices: world, scene: tracerScene, lighting: style.lighting)
         tracerFailed = tracer == nil
         return tracer
+    }
+
+    /// Hides the cut-away half in SceneKit: a fragment shader that drops what's past the plane.
+    private static let cutModifier = """
+    #pragma arguments
+    float4 blinkCut;
+    #pragma body
+    float4 blinkWorld = scn_frame.inverseViewTransform * float4(_surface.position, 1.0);
+    if (blinkCut.w > 0.5 && dot(blinkWorld.xyz, blinkCut.xyz) > 0.0) { discard_fragment(); }
+    """
+
+    private func applyCut(_ m: SCNMaterial) {
+        let p = style.section.plane
+        m.shaderModifiers = [.fragment: Self.cutModifier]
+        m.setValue(NSValue(scnVector4: SCNVector4(CGFloat(p.x), CGFloat(p.y), CGFloat(p.z), style.section == .off ? 0 : 1)),
+                   forKey: "blinkCut")
     }
 
     func apply(_ newLook: STLLook) {
@@ -378,11 +512,12 @@ private final class PhotoView: MTKView {
         for n in lookNodes { n.removeFromParentNode() }
         lookNodes = []
         guard let camera = cameraNode.camera else { return }
-        let (colour, rough, metal) = style.finish.material(colour: style.colour)
+        let (colour, rough, metal, kind) = style.finish.material(colour: style.colour)
         scnView.backgroundColor = style.background
         scene.fogColor = style.background
         scene.fogStartDistance = 0
         scene.fogEndDistance = 0
+        applyProjection()
 
         func light(_ type: SCNLight.LightType, _ intensity: CGFloat, euler: SCNVector3 = SCNVector3Zero,
                    parent: SCNNode? = nil) -> SCNNode {
@@ -396,6 +531,9 @@ private final class PhotoView: MTKView {
             return node
         }
 
+        material.transparency = 1
+        material.transparencyMode = .default
+        material.fresnelExponent = 0
         switch newLook {
         case .fast:
             material.lightingModel = .blinn
@@ -419,11 +557,17 @@ private final class PhotoView: MTKView {
             material.diffuse.contents = colour
             material.roughness.contents = NSNumber(value: rough)
             material.metalness.contents = NSNumber(value: metal)
-            // The real studio panorama (Poly Haven).
-            if let hdr = STLStudio.url {
+            if kind != .opaque {
+                // SceneKit can't refract: see-through with a strong edge reflection instead.
+                material.transparencyMode = .dualLayer
+                material.transparency = kind == .glass ? 0.25 : 0.7
+                material.fresnelExponent = 2
+            }
+            // The panorama, as the Photo look uses.
+            if let hdr = style.lighting.url ?? STLLighting.studio.url {
                 scene.lightingEnvironment.contents = hdr
                 scene.lightingEnvironment.contentsTransform = SCNMatrix4Identity
-                scene.lightingEnvironment.intensity = studio ? 0.22 : 0.3     // it's far brighter than the generated one
+                scene.lightingEnvironment.intensity = CGFloat(style.lighting.brightness) * (studio ? 0.22 : 0.3)
             } else {
                 scene.lightingEnvironment.contents = Self.studioEnvironment
                 scene.lightingEnvironment.contentsTransform = SCNMatrix4Identity
@@ -458,11 +602,17 @@ private final class PhotoView: MTKView {
             let floor = SCNFloor()
             floor.reflectivity = 0
             let floorMaterial = SCNMaterial()
-            if style.lightBackdrop {
-                // A pale studio floor that melts into the backdrop: no horizon line.
+            if transparentRender {
+                floorMaterial.lightingModel = .shadowOnly
+            } else if style.lightBackdrop || style.glossyFloor {
+                // A floor that melts into the backdrop: no horizon line.
                 floorMaterial.lightingModel = .physicallyBased
-                floorMaterial.diffuse.contents = NSColor(white: 0.66, alpha: 1)
+                floorMaterial.diffuse.contents = NSColor(white: style.lightBackdrop ? 0.66 : 0.12, alpha: 1)
                 floorMaterial.roughness.contents = 1
+                if style.glossyFloor {
+                    floor.reflectivity = 0.18
+                    floor.reflectionFalloffEnd = radius * 0.6
+                }
                 scene.fogStartDistance = homeDistance + radius * 1.5
                 scene.fogEndDistance = homeDistance + radius * 7
             } else {
@@ -474,8 +624,10 @@ private final class PhotoView: MTKView {
             scene.rootNode.addChildNode(floorNode)
             lookNodes.append(floorNode)
         }
+        applyCut(material)
         applyEdges()
         updatePhoto()
+        updateOptionsMenu()
     }
 
     /// Thin lines on sharp edges, like a technical drawing.
@@ -493,8 +645,8 @@ private final class PhotoView: MTKView {
         let lines = SCNGeometry(sources: [source], elements: [element])
         let m = SCNMaterial()
         m.lightingModel = .constant
-        let dark = style.finish == .metal || style.finish == .plastic || style.finish == .clay
-        m.diffuse.contents = NSColor(white: dark ? 0.15 : 0.05, alpha: 0.85)
+        m.diffuse.contents = style.finish == .rubber ? NSColor(white: 0.75, alpha: 0.85) : NSColor(white: 0.08, alpha: 0.85)
+        applyCut(m)
         lines.materials = [m]
         let node = SCNNode(geometry: lines)
         node.castsShadow = false
@@ -513,7 +665,6 @@ private final class PhotoView: MTKView {
         } else {
             photoView.isPaused = true
             photoView.layer?.opacity = 0
-            if look == .photo { info.stringValue += "   ·   Photo needs a Mac with ray tracing" }
         }
     }
 
@@ -522,8 +673,8 @@ private final class PhotoView: MTKView {
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { tracer?.reset() }
 
     func draw(in view: MTKView) {
-        guard look == .photo, let tracer, let pov = scnView.pointOfView, let cam = pov.camera else { return }
-        let c = STLPathTracer.Camera(transform: pov.presentation.simdWorldTransform, fovDegrees: Float(cam.fieldOfView))
+        guard look == .photo, let tracer, let pov = scnView.pointOfView else { return }
+        let c = tracerCamera(pov)
         if c != lastCamera || view.drawableSize != lastDrawable {
             // Moving: show SceneKit's Shaded picture until the model is still again.
             lastCamera = c
@@ -536,15 +687,15 @@ private final class PhotoView: MTKView {
         tracer.trace(into: drawable.texture, camera: c, count: 1, commandBuffer: cb)
         cb.present(drawable)
         cb.commit()
-        if tracer.samples >= 6, view.layer?.opacity == 0 {
+        if tracer.samples >= 3, view.layer?.opacity == 0 {
             CATransaction.begin()
-            CATransaction.setAnimationDuration(0.25)
+            CATransaction.setAnimationDuration(0.2)
             view.layer?.opacity = 1
             CATransaction.commit()
         }
     }
 
-    /// Without the studio panorama: a soft studio light to light the model by: bright overhead, a warm side, a dark floor.
+    /// Without the panoramas: a soft studio light to light the model by.
     private static let studioEnvironment: NSImage = {
         let size = NSSize(width: 512, height: 256)       // equirectangular: 360° × 180°
         let image = NSImage(size: size)
@@ -555,11 +706,6 @@ private final class PhotoView: MTKView {
             (NSColor(white: 0.85, alpha: 1), 0.6),          // horizon
             (NSColor(white: 1.0, alpha: 1), 1.0))!          // overhead
         sky.draw(in: NSRect(origin: .zero, size: size), angle: 90)
-        // Two soft boxes, like studio lights.
-        NSColor(calibratedRed: 1, green: 0.96, blue: 0.9, alpha: 0.9).setFill()
-        NSBezierPath(roundedRect: NSRect(x: 60, y: 150, width: 90, height: 60), xRadius: 20, yRadius: 20).fill()
-        NSColor(calibratedRed: 0.9, green: 0.95, blue: 1, alpha: 0.7).setFill()
-        NSBezierPath(roundedRect: NSRect(x: 320, y: 140, width: 110, height: 50), xRadius: 20, yRadius: 20).fill()
         image.unlockFocus()
         return image
     }()
@@ -572,12 +718,16 @@ private final class PhotoView: MTKView {
         apply(l)
     }
 
+    private func styleChanged() {
+        STLStyle.saved = style
+        apply(look)
+    }
+
     @objc private func finishChanged(_ sender: NSPopUpButton) {
         guard let f = STLFinish(rawValue: sender.selectedItem?.representedObject as? String ?? "") else { return }
         style.finish = f
-        STLStyle.saved = style
-        apply(look)
-        if f == .colour {
+        styleChanged()
+        if f.usesColour {
             let panel = NSColorPanel.shared
             panel.color = style.colour
             panel.setTarget(self)
@@ -588,22 +738,62 @@ private final class PhotoView: MTKView {
     }
 
     @objc private func colourPicked(_ sender: NSColorPanel) {
-        guard style.finish == .colour else { return }
+        guard style.finish.usesColour else { return }
         style.colour = sender.color
-        STLStyle.saved = style
-        apply(look)
+        styleChanged()
     }
 
     @objc private func backdropChanged(_ sender: NSPopUpButton) {
         style.lightBackdrop = sender.indexOfSelectedItem == 1
-        STLStyle.saved = style
-        apply(look)
+        styleChanged()
     }
 
-    @objc private func edgesChanged(_ sender: NSButton) {
-        style.edges = sender.state == .on
-        STLStyle.saved = style
-        apply(look)
+    @objc private func optionChosen(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        let parts = id.split(separator: ":").map(String.init)
+        switch parts[0] {
+        case "view": if let v = STLView(rawValue: parts[1]) { setView(v) }
+        case "lighting": if let l = STLLighting(rawValue: parts[1]) { style.lighting = l }
+        case "section": if let c = STLSection(rawValue: parts[1]) { style.section = c }
+        case "ortho": style.ortho.toggle()
+        case "dof": style.depthOfField.toggle()
+        case "gloss": style.glossyFloor.toggle()
+        case "edges": style.edges.toggle()
+        default: break
+        }
+        styleChanged()
+    }
+
+    /// The Options menu: view, lighting, cut, and on/off settings, with ticks for what's chosen.
+    private func updateOptionsMenu() {
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Options", action: nil, keyEquivalent: "")     // the pull-down's title
+        func item(_ title: String, _ id: String, on: Bool, indent: Bool = true) {
+            let i = NSMenuItem(title: title, action: #selector(optionChosen(_:)), keyEquivalent: "")
+            i.target = self
+            i.representedObject = id
+            i.state = on ? .on : .off
+            i.indentationLevel = indent ? 1 : 0
+            menu.addItem(i)
+        }
+        func header(_ t: String) {
+            if menu.items.count > 1 { menu.addItem(.separator()) }
+            let h = NSMenuItem(title: t, action: nil, keyEquivalent: "")
+            h.isEnabled = false
+            menu.addItem(h)
+        }
+        header("View")
+        for v in STLView.allCases { item(v.title, "view:\(v.rawValue)", on: v == view3D) }
+        item("Flat (orthographic)", "ortho", on: style.ortho)
+        header("Lighting")
+        for l in STLLighting.allCases { item(l.title, "lighting:\(l.rawValue)", on: l == style.lighting) }
+        header("Section")
+        for c in STLSection.allCases { item(c.title, "section:\(c.rawValue)", on: c == style.section) }
+        header("Show")
+        item("Edge lines (not in Photo)", "edges", on: style.edges)
+        item("Glossy floor", "gloss", on: style.glossyFloor)
+        item("Depth of field (Photo)", "dof", on: style.depthOfField)
+        optionsButton.menu = menu
     }
 
     private func layout() {
@@ -617,7 +807,7 @@ private final class PhotoView: MTKView {
         lookControl.setToolTip("Plain shading, no shadows: instant.", forSegment: 0)
         lookControl.setToolTip("Soft shadow on the floor and ambient occlusion.", forSegment: 1)
         lookControl.setToolTip("Three lights, crisper shadows.", forSegment: 2)
-        lookControl.setToolTip("Ray traced: real soft shadows, bounced light, reflections. Sharpens over a second or two when the model stops moving. No edge lines.",
+        lookControl.setToolTip("Ray traced: real soft shadows, bounced light, reflections, glass. Sharpens in a moment when the model stops moving.",
                                forSegment: 3)
 
         for f in STLFinish.allCases {
@@ -633,18 +823,16 @@ private final class PhotoView: MTKView {
         backdropPopup.target = self
         backdropPopup.action = #selector(backdropChanged(_:))
         backdropPopup.toolTip = "Background: dark, or a pale studio floor with no horizon"
-        edgesBox.state = style.edges ? .on : .off
-        edgesBox.target = self
-        edgesBox.action = #selector(edgesChanged(_:))
-        edgesBox.toolTip = "Thin lines on sharp edges"
+        optionsButton.toolTip = "View, lighting, section cut, edges, glossy floor, depth of field"
+        updateOptionsMenu()
 
-        let controls = NSStackView(views: [finishPopup, backdropPopup, edgesBox, lookControl])
+        let controls = NSStackView(views: [finishPopup, backdropPopup, optionsButton, lookControl])
         controls.spacing = 8
         controls.edgeInsets = NSEdgeInsets(top: 3, left: 8, bottom: 3, right: 6)
         controls.wantsLayer = true
         controls.layer?.backgroundColor = NSColor(white: 0, alpha: 0.45).cgColor
         controls.layer?.cornerRadius = 6
-        for c in [lookControl, finishPopup, backdropPopup, edgesBox] as [NSControl] { c.controlSize = .small; c.font = .systemFont(ofSize: 11) }
+        for c in [lookControl, finishPopup, backdropPopup, optionsButton] as [NSControl] { c.controlSize = .small; c.font = .systemFont(ofSize: 11) }
         controls.appearance = NSAppearance(named: .darkAqua)   // readable on any backdrop, in light mode too
 
         var views: [NSView] = [scnView]
@@ -693,14 +881,14 @@ private final class PhotoView: MTKView {
     func zoomOut() { zoom(by: 1.25) }
     private func zoom(by factor: CGFloat) {
         guard let camera else { return }
-        camera.fieldOfView = min(max(camera.fieldOfView * factor, 2), 120)
+        if camera.usesOrthographicProjection {
+            camera.orthographicScale = min(max(camera.orthographicScale * Double(factor), Double(radius) * 0.02), Double(radius) * 20)
+        } else {
+            camera.fieldOfView = min(max(camera.fieldOfView * factor, 2), 120)
+        }
     }
 
-    func zoomToFit() {
-        scnView.pointOfView = cameraNode
-        cameraNode.transform = homeTransform
-        cameraNode.camera?.fieldOfView = homeFOV
-    }
+    func zoomToFit() { setView(view3D) }
 
     func actualSize() { zoomToFit() }
     func didAppear() { scnView.window?.makeFirstResponder(scnView) }
@@ -712,38 +900,229 @@ private final class PhotoView: MTKView {
 
     // MARK: blink render
 
-    /// Renders off screen in the requested look, finish and backdrop (or the saved ones),
-    /// turned `request.angle` degrees from the opening view.
+    /// Renders off screen in the requested look, finish, view and so on (or the saved
+    /// ones), turned `request.angle` degrees about the vertical from the chosen view.
     func renderImage(_ request: any BlinkRenderRequest, completion: @escaping (CGImage?) -> Void) {
         let o = request.options
         if let m = o["material"]?.lowercased() {
             if let c = STLStyle.colour(hex: m) { style.finish = .colour; style.colour = c }
-            else if let f = STLFinish(rawValue: m == "color" ? "colour" : m) { style.finish = f }
+            else if let f = STLFinish(rawValue: m == "color" ? "colour" : m == "anodized" ? "anodised" : m) { style.finish = f }
         }
+        if let c = o["colour"], let col = STLStyle.colour(hex: c) { style.colour = col }
         if let b = o["backdrop"]?.lowercased() { style.lightBackdrop = b == "light" || b == "white" }
         if let e = o["edges"] { style.edges = e == "1" }
+        if let l = o["lighting"].flatMap({ STLLighting(rawValue: $0.lowercased()) }) { style.lighting = l }
+        if let v = o["ortho"] { style.ortho = v == "1" }
+        if let v = o["dof"] { style.depthOfField = v == "1" }
+        if let v = o["floor"] { style.glossyFloor = v == "glossy" }
+        if let v = o["section"].flatMap({ STLSection(rawValue: $0.lowercased()) }) { style.section = v }
+        transparentRender = o["transparent"] == "1"
         let wanted = request.look.flatMap { STLLook(name: $0) } ?? look
+        let px = request.size(natural: nil)
+
+        if o["sheet"] == "1" {
+            return completion(renderSheet(request, look: wanted, pixels: px))
+        }
+        let v = o["view"].flatMap { STLView(rawValue: $0.lowercased() == "threequarter" ? "iso" : $0.lowercased()) } ?? .threeQuarter
+        var image = renderOne(request, look: wanted, view: v, angle: request.angle, pixels: px)
+        if o["dimensions"] == "1", let img = image { image = drawDimensions(on: img, camera: lastRenderCamera) }
+        completion(image)
+    }
+
+    /// The camera of the last renderOne, for drawing dimensions over it.
+    private var lastRenderCamera: STLPathTracer.Camera?
+
+    private func renderOne(_ request: any BlinkRenderRequest, look wanted: STLLook, view v: STLView,
+                           angle: Double, pixels px: NSSize) -> CGImage? {
         apply(wanted == .photo ? .shaded : wanted)
         look = wanted
-
-        let px = request.size(natural: nil)
-        let turn = simd_quatf(angle: Float(request.angle * .pi / 180), axis: SIMD3(0, 1, 0))
+        let turn = simd_quatf(angle: Float(angle * .pi / 180), axis: SIMD3(0, 1, 0))
+        view3D = v
         cameraNode.camera?.fieldOfView = homeFOV
-        cameraNode.simdTransform = simd_float4x4(turn) * simd_float4x4(homeTransform)
+        cameraNode.simdTransform = simd_float4x4(turn) * transform(for: v)
+        applyProjection()
+        let cam = tracerCamera(cameraNode)
+        lastRenderCamera = STLPathTracer.Camera(transform: cameraNode.simdWorldTransform, fovDegrees: cam.fovDegrees,
+                                                orthoHalfHeight: cam.orthoHalfHeight)
 
         if wanted == .photo, let tracer = makeTracer() {
-            tracer.scene = tracerScene
-            let cam = STLPathTracer.Camera(transform: cameraNode.simdWorldTransform, fovDegrees: Float(homeFOV))
-            let samples = Int(o["samples"] ?? "") ?? 384
-            return completion(tracer.render(width: Int(px.width), height: Int(px.height), camera: cam,
-                                            total: max(samples, 1), seconds: request.timeout))
+            var s = tracerScene
+            s.denoise = request.options["denoise"] != "0"
+            tracer.scene = s
+            let samples = Int(request.options["samples"] ?? "") ?? 384
+            return tracer.render(width: Int(px.width), height: Int(px.height), camera: lastRenderCamera!,
+                                 total: max(samples, 1), seconds: request.timeout)
         }
         let renderer = SCNRenderer(device: MTLCreateSystemDefaultDevice(), options: nil)
         renderer.scene = scene
         renderer.pointOfView = cameraNode
-        scene.background.contents = style.background
+        scene.background.contents = transparentRender ? NSColor.clear : style.background
         let aa: SCNAntialiasingMode = wanted == .fast ? .multisampling4X : .multisampling8X
         let image = renderer.snapshot(atTime: 0, with: request.points(px), antialiasingMode: aa)
-        completion(cgImage(image, pixels: px))
+        return cgImage(image, pixels: px)
+    }
+
+    // MARK: Dimensions and the four-view sheet
+
+    /// Where a world point lands in a picture of `size` pixels (top-left origin).
+    private func project(_ p: SIMD3<Float>, _ c: STLPathTracer.Camera, _ size: CGSize) -> CGPoint? {
+        let m = c.transform
+        let right = simd_normalize(SIMD3(m.columns.0.x, m.columns.0.y, m.columns.0.z))
+        let up = simd_normalize(SIMD3(m.columns.1.x, m.columns.1.y, m.columns.1.z))
+        let fwd = -simd_normalize(SIMD3(m.columns.2.x, m.columns.2.y, m.columns.2.z))
+        let rel = p - SIMD3(m.columns.3.x, m.columns.3.y, m.columns.3.z)
+        let aspect = Float(size.width / size.height)
+        var x: Float, y: Float
+        if c.orthoHalfHeight > 0 {
+            x = simd_dot(rel, right) / (c.orthoHalfHeight * aspect)
+            y = simd_dot(rel, up) / c.orthoHalfHeight
+        } else {
+            let z = simd_dot(rel, fwd)
+            guard z > 0 else { return nil }
+            let t = tan(c.fovDegrees / 2 * .pi / 180)
+            x = simd_dot(rel, right) / z / (t * aspect)
+            y = simd_dot(rel, up) / z / t
+        }
+        return CGPoint(x: CGFloat(x + 1) / 2 * size.width, y: CGFloat(1 - y) / 2 * size.height)
+    }
+
+    private func mm(_ v: Float) -> String {
+        let f = NumberFormatter()
+        f.maximumFractionDigits = v < 10 ? 1 : 0
+        return (f.string(from: NSNumber(value: v)) ?? "\(v)") + " mm"
+    }
+
+    /// Width, depth and height drawn on the picture as dimension lines along the bottom
+    /// edges of the model's box nearest the camera, and a vertical one at the side.
+    private func drawDimensions(on image: CGImage, camera c: STLPathTracer.Camera?) -> CGImage {
+        guard let c else { return image }
+        let size = CGSize(width: image.width, height: image.height)
+        let hx = self.size.x / 2, hy = self.size.z / 2, hz = self.size.y / 2          // half extents in the Y-up world
+        let camPos = SIMD3(c.transform.columns.3.x, c.transform.columns.3.y, c.transform.columns.3.z)
+        // The bottom corner nearest the camera, and its neighbours along X and along depth.
+        let sx: Float = camPos.x >= 0 ? 1 : -1, sz: Float = camPos.z >= 0 ? 1 : -1
+        let corner = SIMD3(sx * hx, -hy, sz * hz)
+        let alongX = SIMD3(-sx * hx, -hy, sz * hz)
+        let alongZ = SIMD3(sx * hx, -hy, -sz * hz)
+        let top = SIMD3(sx * hx, hy, sz * hz)
+        guard let ctx = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return image }
+        ctx.draw(image, in: CGRect(origin: .zero, size: size))
+        let ns = NSGraphicsContext(cgContext: ctx, flipped: false)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = ns
+        let scale = max(size.width, size.height) / 1200
+        let ink = style.lightBackdrop || transparentRender ? NSColor(white: 0.12, alpha: 1) : NSColor(white: 0.93, alpha: 1)
+        let font = NSFont.systemFont(ofSize: 26 * scale, weight: .semibold)
+
+        // Lines are pushed away from the model, in the picture, by a fixed number of pixels.
+        let centre = project(.zero, c, size) ?? CGPoint(x: size.width / 2, y: size.height / 2)
+        func flip(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x, y: size.height - p.y) }
+        func dimension(_ a3: SIMD3<Float>, _ b3: SIMD3<Float>, _ label: String) {
+            guard let a = project(a3, c, size), let b = project(b3, c, size) else { return }
+            let len = hypot(b.x - a.x, b.y - a.y)
+            guard len > 20 * scale else { return }       // seen end on
+            let mid = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+            var nx = -(b.y - a.y) / len, ny = (b.x - a.x) / len
+            if (mid.x - centre.x) * nx + (mid.y - centre.y) * ny < 0 { nx = -nx; ny = -ny }
+            let off = 28 * scale
+            let a2 = CGPoint(x: a.x + nx * off, y: a.y + ny * off), b2 = CGPoint(x: b.x + nx * off, y: b.y + ny * off)
+            ink.setStroke()
+            let path = NSBezierPath()
+            path.lineWidth = 2 * scale
+            // Extension lines from the corners, then the dimension line with arrow heads.
+            for (p, q) in [(a, a2), (b, b2)] {
+                path.move(to: flip(CGPoint(x: p.x + nx * 6 * scale, y: p.y + ny * 6 * scale)))
+                path.line(to: flip(CGPoint(x: q.x + nx * 8 * scale, y: q.y + ny * 8 * scale)))
+            }
+            path.move(to: flip(a2)); path.line(to: flip(b2))
+            path.stroke()
+            let ux = (b2.x - a2.x) / len, uy = (b2.y - a2.y) / len, ah = 12 * scale
+            ink.setFill()
+            for (tip, dir) in [(a2, CGFloat(1)), (b2, CGFloat(-1))] {
+                let head = NSBezierPath()
+                head.move(to: flip(tip))
+                head.line(to: flip(CGPoint(x: tip.x + dir * ux * ah - uy * ah * 0.4, y: tip.y + dir * uy * ah + ux * ah * 0.4)))
+                head.line(to: flip(CGPoint(x: tip.x + dir * ux * ah + uy * ah * 0.4, y: tip.y + dir * uy * ah - ux * ah * 0.4)))
+                head.close()
+                head.fill()
+            }
+            let text = NSAttributedString(string: label, attributes: [.font: font, .foregroundColor: ink])
+            let ts = text.size()
+            let clear = abs(nx) * ts.width / 2 + abs(ny) * ts.height / 2 + 10 * scale
+            let tp = CGPoint(x: mid.x + nx * (off + clear), y: mid.y + ny * (off + clear))
+            text.draw(at: flip(CGPoint(x: tp.x - ts.width / 2, y: tp.y + ts.height / 2)))
+        }
+        dimension(corner, alongX, mm(self.size.x))
+        dimension(corner, alongZ, mm(self.size.y))
+        // Height at whichever side corner sits further out in the picture.
+        let other = SIMD3(-sx * hx, -hy, sz * hz)
+        let pc = project(corner, c, size), po = project(other, c, size)
+        if let pc, let po, abs(po.x - centre.x) > abs(pc.x - centre.x) {
+            dimension(other, SIMD3(-sx * hx, hy, sz * hz), mm(self.size.z))
+        } else {
+            dimension(corner, top, mm(self.size.z))
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        return ctx.makeImage() ?? image
+    }
+
+    /// Front, top, right and three-quarter views on one sheet, flat views orthographic,
+    /// each with its dimensions, plus the overall size.
+    private func renderSheet(_ request: any BlinkRenderRequest, look wanted: STLLook, pixels px: NSSize) -> CGImage? {
+        let cellW = Int(px.width) / 2, cellH = (Int(px.height) - Int(px.height) / 14) / 2
+        let titleH = Int(px.height) - cellH * 2
+        let cellSize = NSSize(width: cellW, height: cellH)
+        let savedOrtho = style.ortho
+        var cells: [(STLView, CGImage?)] = []
+        let savedTransparent = transparentRender
+        for v in [STLView.front, .top, .right, .threeQuarter] {
+            style.ortho = v != .threeQuarter
+            // Flat views without the floor: its shadow seen from above reads as a ghost.
+            transparentRender = savedTransparent || v != .threeQuarter
+            var img = renderOne(request, look: wanted, view: v, angle: 0, pixels: cellSize)
+            transparentRender = savedTransparent
+            if let i = img { img = drawDimensions(on: i, camera: lastRenderCamera) }
+            cells.append((v, img))
+        }
+        style.ortho = savedOrtho
+        let W = cellW * 2, H = cellH * 2 + titleH
+        guard let ctx = CGContext(data: nil, width: W, height: H, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        let bg = transparentRender ? NSColor.clear : style.background
+        ctx.setFillColor(bg.usingColorSpace(.sRGB)?.cgColor ?? .black)
+        ctx.fill(CGRect(x: 0, y: 0, width: W, height: H))
+        for (i, (_, img)) in cells.enumerated() {
+            guard let img else { continue }
+            let x = (i % 2) * cellW, y = (1 - i / 2) * cellH
+            ctx.draw(img, in: CGRect(x: x, y: y, width: cellW, height: cellH))
+        }
+        let ns = NSGraphicsContext(cgContext: ctx, flipped: false)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = ns
+        let scale = CGFloat(max(W, H)) / 1600
+        let ink = style.lightBackdrop || transparentRender ? NSColor(white: 0.15, alpha: 1) : NSColor(white: 0.9, alpha: 1)
+        let line = ink.withAlphaComponent(0.25)
+        line.setStroke()
+        let grid = NSBezierPath()
+        grid.lineWidth = 1.5 * scale
+        grid.move(to: NSPoint(x: CGFloat(cellW), y: 0)); grid.line(to: NSPoint(x: CGFloat(cellW), y: CGFloat(cellH * 2)))
+        grid.move(to: NSPoint(x: 0, y: CGFloat(cellH))); grid.line(to: NSPoint(x: CGFloat(W), y: CGFloat(cellH)))
+        grid.stroke()
+        let labelFont = NSFont.systemFont(ofSize: 24 * scale, weight: .semibold)
+        for (i, (v, _)) in cells.enumerated() {
+            let x = CGFloat((i % 2) * cellW) + 16 * scale, y = CGFloat((2 - i / 2) * cellH) - 40 * scale
+            NSAttributedString(string: v.title, attributes: [.font: labelFont, .foregroundColor: ink])
+                .draw(at: NSPoint(x: x, y: y))
+        }
+        let title = "\(mm(size.x).dropLast(3)) × \(mm(size.y).dropLast(3)) × \(mm(size.z))   (width × depth × height)"
+        let tFont = NSFont.systemFont(ofSize: 26 * scale, weight: .medium)
+        let t = NSAttributedString(string: title, attributes: [.font: tFont, .foregroundColor: ink])
+        let ts = t.size()
+        t.draw(at: NSPoint(x: (CGFloat(W) - ts.width) / 2, y: CGFloat(cellH * 2) + (CGFloat(titleH) - ts.height) / 2))
+        NSGraphicsContext.restoreGraphicsState()
+        return ctx.makeImage()
     }
 }

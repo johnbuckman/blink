@@ -31,10 +31,23 @@ import BlinkShared
           --time S          video: seconds in (default: a tenth of the way through)
           --look L          STL: fast, shaded, studio or photo (ray traced); default: as last
                             chosen in Blink
-      --material M      STL: grey, clay, plastic, metal, or a colour as #RRGGBB
+      --material M      STL: grey, clay, plastic, rubber, metal, anodised, glass, resin,
+                        or a colour as #RRGGBB (--colour #RRGGBB tints anodised)
       --backdrop B      STL: dark or light (a pale studio floor with no horizon)
+      --lighting L      STL: studio, window, overcast or sunset
+      --view V          STL: iso (three-quarter, default), front, back, left, right, top
+      --ortho           STL: flat, orthographic view (no perspective)
+      --views           STL: a sheet of front, top, right and three-quarter views with
+                        dimensions and the overall size
+      --dimensions      STL: width, depth and height drawn on the picture
+      --section S       STL: cut away half the model across x, y or z to show inside
+      --transparent     STL: just the model and its shadow, on transparency (png, tiff,
+                        heic, avif)
+      --floor F         STL: matte (default) or glossy (a soft reflection)
+      --dof             STL photo look: depth of field, focused on the model
       --edges           STL: thin lines on sharp edges (not in the photo look)
       --samples N       STL photo look: rays per pixel (default 384; more = smoother, slower)
+      --denoise on|off  STL photo look: smooth leftover grain (default on)
       --spin            STL: a turntable video of the model turning once, as mp4 (default),
                         mov or gif
       --seconds S       --spin: length (default 6)
@@ -48,6 +61,9 @@ import BlinkShared
     examples:
       blink render part.stl --look photo --material clay --backdrop light -w 2000
       blink render part.stl --spin --look studio -w 1280 -o part.mp4
+      blink render part.stl --views --look studio --backdrop light -w 2400
+      blink render part.stl --look photo --material glass --lighting window --dof
+      blink render part.stl --look photo --transparent --dimensions -o part.png
       blink render report.pdf --page 3 -w 1200 -f jpg
       blink render clip.mov --time 12.5 -o frame.png
       blink render *.md -d previews -w 1000
@@ -118,6 +134,34 @@ import BlinkShared
                 guard ["dark", "light"].contains(b) else { fail("--backdrop: dark or light") }
                 request.options["backdrop"] = b
             case "--edges": request.options["edges"] = "1"
+            case "--colour", "--color": request.options["colour"] = value(a)
+            case "--lighting":
+                let l = value(a).lowercased()
+                guard ["studio", "window", "overcast", "sunset"].contains(l) else { fail("--lighting: studio, window, overcast or sunset") }
+                request.options["lighting"] = l
+            case "--view":
+                let v = value(a).lowercased()
+                guard ["iso", "threequarter", "front", "back", "left", "right", "top"].contains(v) else {
+                    fail("--view: iso, front, back, left, right or top")
+                }
+                request.options["view"] = v
+            case "--ortho": request.options["ortho"] = "1"
+            case "--views": request.options["sheet"] = "1"
+            case "--dimensions": request.options["dimensions"] = "1"
+            case "--section":
+                let v = value(a).lowercased()
+                guard ["x", "y", "z", "off"].contains(v) else { fail("--section: x, y or z") }
+                request.options["section"] = v
+            case "--transparent": request.options["transparent"] = "1"
+            case "--floor":
+                let v = value(a).lowercased()
+                guard ["matte", "glossy"].contains(v) else { fail("--floor: matte or glossy") }
+                request.options["floor"] = v
+            case "--dof": request.options["dof"] = "1"
+            case "--denoise":
+                let v = value(a).lowercased()
+                guard ["on", "off"].contains(v) else { fail("--denoise: on or off") }
+                request.options["denoise"] = v == "on" ? "1" : "0"
             case "--samples": request.options["samples"] = String(max(Int(number(a)), 1))
             case "--spin": spin = true
             case "--seconds": seconds = max(number(a), 0.5)
@@ -326,7 +370,8 @@ import BlinkShared
             return
         }
         // Formats without transparency get a white background instead of black.
-        let opaque = !["png", "tiff", "gif"].contains(format)
+        let keepsAlpha = request.options["transparent"] == "1" ? ["png", "tiff", "gif", "heic", "avif"] : ["png", "tiff", "gif"]
+        let opaque = !keepsAlpha.contains(format)
         let final = opaque ? (resized(image, to: NSSize(width: image.width, height: image.height), background: .white) ?? image) : image
         guard let dest = CGImageDestinationCreateWithURL(out as CFURL, formats[format]! as CFString, 1, nil) else {
             failures += 1

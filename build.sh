@@ -30,7 +30,7 @@ cp "$BIN" "$APP/Contents/MacOS/$EXE"
 cp "$(dirname "$BIN")/libBlinkViewers.dylib" "$APP/Contents/Frameworks/"
 strip -x "$APP/Contents/MacOS/$EXE" "$APP/Contents/Frameworks/libBlinkViewers.dylib"
 cp Resources/Blink.icns "$APP/Contents/Resources/"
-cp Resources/studio_small_09_1k.hdr "$APP/Contents/Resources/"   # STL lighting (CC0, Poly Haven)
+cp Resources/*.hdr "$APP/Contents/Resources/"   # STL lighting panoramas (CC0, Poly Haven)
 
 doctype() {  # name, then UTIs
     local name="$1"; shift
