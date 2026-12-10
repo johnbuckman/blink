@@ -22,6 +22,23 @@ swift build -c release --arch arm64
 BIN="$(swift build -c release --arch arm64 --show-bin-path)/$EXE"
 [ -f "$BIN" ] || { echo "No $EXE at $BIN" >&2; exit 1; }
 
+# The STEP reader: a helper built from OpenCASCADE (run tools/build-occt.sh once first).
+# Without it Blink still opens STEP through FreeCAD, if that's installed.
+STEP_HELPER=.build/blink-step
+OCCT=.occt/install
+if [ -d "$OCCT/lib" ]; then
+    if [ ! -x "$STEP_HELPER" ] || [ tools/blink-step.cpp -nt "$STEP_HELPER" ]; then
+        echo "== Building blink-step (OpenCASCADE) =="
+        clang++ -std=c++17 -O2 -arch arm64 -mmacosx-version-min=14.0 -I"$OCCT/include/opencascade" \
+            tools/blink-step.cpp "$OCCT"/lib/libTK*.a -framework Foundation -framework AppKit -dead_strip -o "$STEP_HELPER"
+        strip -x "$STEP_HELPER"
+    fi
+    cp "$STEP_HELPER" "$(dirname "$BIN")/blink-step"     # for runs straight from .build
+else
+    echo "(no OpenCASCADE in $OCCT: STEP files will need FreeCAD; run tools/build-occt.sh)"
+    STEP_HELPER=
+fi
+
 APP="$APP_NAME.app"
 echo "== Assembling $APP =="
 rm -rf "$APP"
@@ -31,6 +48,10 @@ cp "$(dirname "$BIN")/libBlinkViewers.dylib" "$APP/Contents/Frameworks/"
 strip -x "$APP/Contents/MacOS/$EXE" "$APP/Contents/Frameworks/libBlinkViewers.dylib"
 cp Resources/Blink.icns "$APP/Contents/Resources/"
 cp Resources/*.hdr "$APP/Contents/Resources/"   # STL lighting panoramas (CC0, Poly Haven)
+if [ -n "$STEP_HELPER" ]; then
+    mkdir -p "$APP/Contents/Helpers"
+    cp "$STEP_HELPER" "$APP/Contents/Helpers/blink-step"
+fi
 
 doctype() {  # name, then UTIs
     local name="$1"; shift
@@ -121,6 +142,9 @@ plutil -lint "$APP/Contents/Info.plist" >/dev/null
 
 echo "== Signing =="
 codesign --force --options runtime --timestamp=$( [ "$IDENTITY" = - ] && echo none || echo http://timestamp.apple.com/ts01 ) --sign "$IDENTITY" "$APP/Contents/Frameworks/libBlinkViewers.dylib"
+if [ -x "$APP/Contents/Helpers/blink-step" ]; then
+    codesign --force --options runtime --timestamp=$( [ "$IDENTITY" = - ] && echo none || echo http://timestamp.apple.com/ts01 ) --sign "$IDENTITY" "$APP/Contents/Helpers/blink-step"
+fi
 codesign --force --options runtime --timestamp=$( [ "$IDENTITY" = - ] && echo none || echo http://timestamp.apple.com/ts01 ) --sign "$IDENTITY" "$APP"
 codesign --verify --strict "$APP"
 

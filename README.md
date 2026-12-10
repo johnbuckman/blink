@@ -27,7 +27,7 @@ Keys: ⌘+ / ⌘= zoom in, ⌘− zoom out, ⌘0 fit, ⌘1 actual size, ⌘E edi
 * **Arrows:** turn on **Arrow** (⇧⌘A), then drag to draw an arrow. It curves gently outwards and is slightly see-through. Its colour is picked to stand out from what's under it, and differs from the other arrows' colours. Type straight away to label it: the label is written along the arrow and follows its curve, in black or white with a halo in the arrow's colour. A long label gets smaller, down to a readable minimum, and then wraps onto more lines. Return finishes the label, and ⌘Z takes arrows and labels back off. **Save** (⌘S) writes `name-arrows-1.jpg`, and a crop includes any arrows.
 * **Boxes:** turn on **Box** (⇧⌘B), then drag to draw a box. It works like an arrow (its own colour, see-through, ⌘Z), but its label goes over its top edge. Drag a corner to resize it, or its edge to move it.
 * **Preview** (pictures and PDFs) hands the file to Preview, for anything Blink doesn't do.
-* **3D models (STL, 3MF, STEP):** drag to turn the model, scroll or pinch to zoom, Fit (⌘0) to go back to the opening view. Shows its size in mm. Binary and ASCII STL; 3MF from any slicer or CAD program, including Bambu Studio and PrusaSlicer files with several objects; STEP, turned into triangles by [FreeCAD](https://www.freecad.org) if it is installed (about a second, then cached in `~/Library/Caches/com.decentespresso.blink/step`, so it opens instantly next time). STEP files from Fusion 360 and SolidWorks are drawn with Y up and are turned upright; **Options ▸ Y is up** switches any file. The controls at the bottom right pick:
+* **3D models (STL, 3MF, STEP):** drag to turn the model, scroll or pinch to zoom, Fit (⌘0) to go back to the opening view. Shows its size in mm. Binary and ASCII STL; 3MF from any slicer or CAD program, including Bambu Studio and PrusaSlicer files with several objects; STEP, turned into triangles by a small helper built from [OpenCASCADE](https://dev.opencascade.org) (`Contents/Helpers/blink-step`, about 1 to 3 s for a typical part, then cached in `~/Library/Caches/com.decentespresso.blink/step`, so it opens instantly next time). Nothing else needs installing; a build made without OpenCASCADE uses [FreeCAD](https://www.freecad.org) instead, if it is installed. STEP files from Fusion 360 and SolidWorks are drawn with Y up and are turned upright; **Options ▸ Y is up** switches any file. The controls at the bottom right pick:
   * **How it's lit:** **Fast** (plain shading), **Shaded** (soft shadow on the floor, ambient occlusion), **Studio** (three lights, crisper shadows) or **Photo**: ray traced on the GPU (Metal ray tracing, Apple silicon), with real soft shadows, light bouncing between surfaces and reflections. Photo sharpens over a second or two each time the model stops moving, and smooths away leftover grain as it goes. All the lit looks are lit by real photographed places (Poly Haven panoramas, CC0: see [CREDITS](Resources/CREDITS.md)).
   * **What it's made of:** grey, clay, white plastic, rubber, metal, anodised (in any colour), glass, resin (a translucent, SLA-print look) or any colour. Glass bends the light and resin glows with light passing through it in Photo; the other looks show them see-through.
   * **The backdrop:** dark, or light (a pale studio floor that fades away with no horizon line).
@@ -112,10 +112,13 @@ Measured on an M4 MacBook Air, macOS 26 (time from `open` to the window on scree
 ## Build
 
 ```bash
+tools/build-occt.sh                          # once: fetch and build OpenCASCADE 7.9 (static, ~15 min) for STEP
 ./build.sh                                   # build, sign (first Developer ID in the keychain), install
 NOTARIZE=1 BLINK_NOTARY_PROFILE=<profile> ./build.sh   # also notarize + staple
 swift tools/set-defaults.swift /Applications/Blink.app   # make Blink the default viewer
 ```
+
+The STEP reader is `tools/blink-step.cpp`, linked statically against OpenCASCADE (LGPL-2.1 with the Open CASCADE exception). Its source and `tools/build-occt.sh` are here, so it can be rebuilt against any OpenCASCADE version.
 
 Map tiles © OpenStreetMap contributors; topo style © OpenTopoMap (CC-BY-SA). Tiles are cached in `~/Library/Caches/Blink/Tiles`. Requests identify Blink in their User-Agent, per the OSM tile policy.
 

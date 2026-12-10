@@ -27,8 +27,8 @@ extension STLMesh {
                 mesh.yUp = STEPConverter.yUp(url)
                 return .ready(mesh)
             }
-            guard STEPConverter.freecad != nil else {
-                return .failed("STEP files are turned into triangles by FreeCAD, which isn't installed (freecad.org)")
+            guard STEPConverter.available else {
+                return .failed("This copy of Blink has no STEP reader (build it with tools/build-occt.sh, or install FreeCAD)")
             }
             return .convert { STEPConverter.convert(url) }
         }
@@ -216,7 +216,7 @@ enum STEPConverter {
     private static func cacheURL(_ url: URL) -> URL? {
         guard let a = try? FileManager.default.attributesOfItem(atPath: url.path),
               let size = a[.size] as? Int, let date = a[.modificationDate] as? Date else { return nil }
-        let key = "\(url.standardizedFileURL.path)|\(size)|\(date.timeIntervalSince1970)|v1"
+        let key = "\(url.standardizedFileURL.path)|\(size)|\(date.timeIntervalSince1970)|\(helper != nil ? "occt1" : "fc1")"
         let hash = SHA256.hash(data: Data(key.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
         return cacheDir.appendingPathComponent(hash + ".stl")
     }
@@ -247,29 +247,51 @@ enum STEPConverter {
     print("BLINK-OK", mesh.CountFacets)
     """
 
+    /// Blink's own STEP reader, built from OpenCASCADE (tools/blink-step.cpp), in
+    /// Contents/Helpers; or next to the executable in a development build.
+    static var helper: URL? {
+        let candidates = [
+            Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/blink-step"),
+            Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("blink-step"),
+        ].compactMap { $0 }
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    }
+
+    /// Either way of reading STEP is there.
+    static var available: Bool { helper != nil || freecad != nil }
+
     static func convert(_ url: URL) -> Result<STLMesh, STLMesh.ModelError> {
-        guard let exe = freecad else { return .failure(.init(message: "FreeCAD isn't installed")) }
         guard let out = cacheURL(url) else { return .failure(.init(message: "Can't read the STEP file")) }
         try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
         let tmp = out.deletingPathExtension().appendingPathExtension("tmp.stl")
-        let scriptURL = cacheDir.appendingPathComponent("step2stl.py")
-        try? script.write(to: scriptURL, atomically: true, encoding: .utf8)
         let p = Process()
-        p.executableURL = exe
-        p.arguments = [scriptURL.path]
-        var env = ProcessInfo.processInfo.environment
-        env["BLINK_STEP_IN"] = url.path
-        env["BLINK_STEP_OUT"] = tmp.path
-        p.environment = env
+        let who: String
+        if let helper {
+            who = "Blink"
+            p.executableURL = helper
+            p.arguments = [url.path, tmp.path]
+        } else if let exe = freecad {
+            who = "FreeCAD"
+            let scriptURL = cacheDir.appendingPathComponent("step2stl.py")
+            try? script.write(to: scriptURL, atomically: true, encoding: .utf8)
+            p.executableURL = exe
+            p.arguments = [scriptURL.path]
+            var env = ProcessInfo.processInfo.environment
+            env["BLINK_STEP_IN"] = url.path
+            env["BLINK_STEP_OUT"] = tmp.path
+            p.environment = env
+        } else {
+            return .failure(.init(message: "Blink's STEP reader is missing"))
+        }
         let pipe = Pipe()
         p.standardOutput = pipe
         p.standardError = pipe
-        do { try p.run() } catch { return .failure(.init(message: "Couldn't run FreeCAD")) }
+        do { try p.run() } catch { return .failure(.init(message: "Couldn't run \(who == "Blink" ? "the STEP reader" : "FreeCAD")")) }
         let log = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         p.waitUntilExit()
         guard log.contains("BLINK-OK"), var mesh = STLMesh.read(tmp) else {
             try? FileManager.default.removeItem(at: tmp)
-            return .failure(.init(message: "FreeCAD couldn't read this STEP file"))
+            return .failure(.init(message: "\(who == "Blink" ? "Blink" : "FreeCAD") couldn't read this STEP file"))
         }
         try? FileManager.default.removeItem(at: out)
         try? FileManager.default.moveItem(at: tmp, to: out)

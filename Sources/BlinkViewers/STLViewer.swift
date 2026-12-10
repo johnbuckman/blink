@@ -385,7 +385,7 @@ private final class PhotoView: MTKView {
             info.stringValue = message
         case .convert(let work):
             // STEP: FreeCAD takes a second or more, so the window opens first.
-            info.stringValue = "Reading \(url.lastPathComponent) with FreeCAD…"
+            info.stringValue = "Reading \(url.lastPathComponent)…"
             loading = true
             DispatchQueue.global(qos: .userInitiated).async {
                 let result = work()

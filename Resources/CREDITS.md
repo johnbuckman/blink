@@ -8,3 +8,7 @@
   (https://polyhaven.com/a/kloofendal_overcast_puresky), CC0. The "Overcast" lighting.
 - `venice_sunset_1k.hdr`: "Venice Sunset" by Greg Zaal, Poly Haven
   (https://polyhaven.com/a/venice_sunset), CC0. The "Sunset" lighting.
+- `Contents/Helpers/blink-step` (the STEP reader) is linked with Open CASCADE Technology 7.9
+  (https://dev.opencascade.org, https://github.com/Open-Cascade-SAS/OCCT), © OPEN CASCADE SAS,
+  under the GNU LGPL 2.1 with the Open CASCADE exception. Rebuild it with `tools/build-occt.sh`
+  and `build.sh`; the source of the helper is `tools/blink-step.cpp`.
