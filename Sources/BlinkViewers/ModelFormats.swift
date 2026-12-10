@@ -43,26 +43,43 @@ extension STLMesh {
 
     // MARK: OBJ
 
-    /// A Wavefront OBJ file: `v` lines are points, `f` lines faces (any number of corners,
-    /// each `v`, `v/vt`, `v//vn` or `v/vt/vn`, counted from 1, or from the end when negative).
-    /// Faces with more than three corners are fanned into triangles. Materials and textures
-    /// are left out. OBJ has no units and no fixed up axis: most programs write Y up, but
-    /// 3D-printing and CAD tools write Z up, and the comment at the top usually names the tool.
+    /// A Wavefront OBJ file: `v` lines are points (optionally with an RGB colour after
+    /// them, as scanners write), `vt` texture positions, `vn` normals, `f` faces (any number
+    /// of corners, each `v`, `v/vt`, `v//vn` or `v/vt/vn`, counted from 1, or from the end
+    /// when negative), fanned into triangles. `usemtl` picks a material from the `.mtl`
+    /// files named by `mtllib`: its colour (Kd) and picture (map_Kd). OBJ has no units and
+    /// no fixed up axis: most programs write Y up, but 3D-printing and CAD tools write Z up,
+    /// and the comment at the top usually names the tool.
     static func readOBJ(_ url: URL) -> STLMesh? {
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), !data.isEmpty else { return nil }
         var points: [SIMD3<Float>] = []
+        var pointColours: [UInt32] = []
+        var texPoints: [SIMD2<Float>] = []
+        var normalList: [SIMD3<Float>] = []
         var mesh = STLMesh()
-        var corners: [Int] = []
+        var cornerUV: [SIMD2<Float>] = []
+        var cornerN: [SIMD3<Float>] = []
+        var cornerC: [UInt32] = []
+        var triMaterial: [UInt16] = []
+        var usedUV = false, usedN = false, missingN = false
+        var materialNames: [String] = ["default"]
+        var materialIndex: [String: Int] = ["default": 0]
+        var current = 0
+        var libraries: [String] = []
+        var corners: [(Int, Int, Int)] = []
         let ok: Bool = data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Bool in
             guard let base = raw.baseAddress?.assumingMemoryBound(to: CChar.self) else { return false }
             let n = raw.count
             // Compiled Windows .obj files share the extension: give up on anything binary.
             for i in 0..<min(n, 512) where base[i] == 0 { return false }
             var i = 0
-            func skipSpaces() { while i < n, base[i] == 32 || base[i] == 9 { i += 1 } }
+            func isSpace(_ c: CChar) -> Bool { c == 32 || c == 9 }
+            func skipSpaces() { while i < n, isSpace(base[i]) { i += 1 } }
             func endOfLine() { while i < n, base[i] != 10, base[i] != 13 { i += 1 } }
+            func atEnd() -> Bool { i >= n || base[i] == 10 || base[i] == 13 || base[i] == 35 }
             func number() -> Float? {
                 skipSpaces()
+                guard !atEnd() else { return nil }
                 var end: UnsafeMutablePointer<CChar>?
                 let start = UnsafeMutablePointer(mutating: base + i)
                 let v = strtof(start, &end)
@@ -70,33 +87,89 @@ extension STLMesh {
                 i += end - start
                 return v
             }
+            func integer() -> Int? {
+                var end: UnsafeMutablePointer<CChar>?
+                let start = UnsafeMutablePointer(mutating: base + i)
+                let v = strtol(start, &end, 10)
+                guard let end, end > start else { return nil }
+                i += end - start
+                return v
+            }
+            func restOfLine() -> String {
+                skipSpaces()
+                let s = i
+                endOfLine()
+                return String(decoding: UnsafeRawBufferPointer(start: base + s, count: i - s), as: UTF8.self)
+                    .trimmingCharacters(in: .whitespaces)
+            }
+            func word(_ w: StaticString) -> Bool {     // the keyword at i, followed by a space
+                let len = w.utf8CodeUnitCount
+                guard i + len < n, isSpace(base[i + len]) else { return false }
+                let p = w.utf8Start
+                for k in 0..<len where UInt8(bitPattern: base[i + k]) != p[k] { return false }
+                i += len
+                return true
+            }
+            func resolve(_ v: Int, _ count: Int) -> Int { v < 0 ? count + v : v - 1 }
             while i < n {
                 skipSpaces()
-                if i + 1 < n, base[i] == 118, base[i + 1] == 32 || base[i + 1] == 9 {           // "v "
-                    i += 2
-                    if let x = number(), let y = number(), let z = number() { points.append(SIMD3(x, y, z)) }
-                } else if i + 1 < n, base[i] == 102, base[i + 1] == 32 || base[i + 1] == 9 {    // "f "
-                    i += 2
+                if word("v") {
+                    if let x = number(), let y = number(), let z = number() {
+                        points.append(SIMD3(x, y, z))
+                        if let r = number(), let g = number(), let b = number() {
+                            let scale: Float = max(r, g, b) > 1.001 ? 1 : 255
+                            func byte(_ f: Float) -> UInt32 { UInt32(min(max(f * scale, 0), 255).rounded()) }
+                            while pointColours.count < points.count - 1 { pointColours.append(0xFFFF_FFFF) }
+                            pointColours.append(byte(r) | byte(g) << 8 | byte(b) << 16 | 0xFF00_0000)
+                        }
+                    }
+                } else if word("vt") {
+                    if let u = number() { texPoints.append(SIMD2(u, number() ?? 0)) }
+                } else if word("vn") {
+                    if let x = number(), let y = number(), let z = number() { normalList.append(SIMD3(x, y, z)) }
+                } else if word("f") {
                     corners.removeAll(keepingCapacity: true)
                     while true {
                         skipSpaces()
-                        guard i < n, base[i] != 10, base[i] != 13, base[i] != 35 else { break }
-                        var end: UnsafeMutablePointer<CChar>?
-                        let start = UnsafeMutablePointer(mutating: base + i)
-                        let v = strtol(start, &end, 10)
-                        guard let end, end > start else { break }
-                        i += end - start
-                        while i < n, base[i] == 47 || (base[i] >= 48 && base[i] <= 57) || base[i] == 45 { i += 1 }  // "/vt/vn"
-                        let index = v < 0 ? points.count + v : v - 1
-                        if index >= 0, index < points.count { corners.append(index) }
+                        guard !atEnd(), let v = integer() else { break }
+                        var t = 0, nn = 0
+                        if i < n, base[i] == 47 {                      // "/"
+                            i += 1
+                            if i < n, base[i] != 47, let tv = integer() { t = tv }
+                            if i < n, base[i] == 47 { i += 1; if let nv = integer() { nn = nv } }
+                        }
+                        while i < n, !isSpace(base[i]), base[i] != 10, base[i] != 13 { i += 1 }
+                        let pi = resolve(v, points.count)
+                        guard pi >= 0, pi < points.count else { continue }
+                        corners.append((pi, t == 0 ? -1 : resolve(t, texPoints.count), nn == 0 ? -1 : resolve(nn, normalList.count)))
                     }
                     if corners.count >= 3 {
                         for k in 1..<(corners.count - 1) {
-                            mesh.vertices.append(points[corners[0]])
-                            mesh.vertices.append(points[corners[k]])
-                            mesh.vertices.append(points[corners[k + 1]])
+                            for c in [corners[0], corners[k], corners[k + 1]] {
+                                mesh.vertices.append(points[c.0])
+                                cornerC.append(c.0 < pointColours.count ? pointColours[c.0] : 0xFFFF_FFFF)
+                                if c.1 >= 0, c.1 < texPoints.count {
+                                    let t = texPoints[c.1]
+                                    cornerUV.append(SIMD2(t.x, 1 - t.y))       // pictures run top down
+                                    usedUV = true
+                                } else { cornerUV.append(.zero) }
+                                if c.2 >= 0, c.2 < normalList.count {
+                                    cornerN.append(normalList[c.2])
+                                    usedN = true
+                                } else { cornerN.append(.zero); missingN = true }
+                            }
+                            triMaterial.append(UInt16(min(current, Int(UInt16.max))))
                         }
                     }
+                } else if word("usemtl") {
+                    let name = restOfLine()
+                    if let m = materialIndex[name] { current = m } else {
+                        current = materialNames.count
+                        materialIndex[name] = current
+                        materialNames.append(name)
+                    }
+                } else if word("mtllib") {
+                    libraries.append(restOfLine())
                 }
                 endOfLine()
                 while i < n, base[i] == 10 || base[i] == 13 { i += 1 }
@@ -109,6 +182,22 @@ extension STLMesh {
         let comments = head.split(separator: "\n").filter { $0.hasPrefix("#") }.joined(separator: " ")
         mesh.yUp = !zUpTools.contains { comments.contains($0) }
         mesh.name = url.deletingPathExtension().lastPathComponent
+
+        // Smooth shading only where the file gives every corner a normal.
+        if usedN, !missingN { mesh.normals = cornerN.map { simd_length($0) > 0 ? simd_normalize($0) : $0 } }
+
+        // Colours and pictures, if the file has any worth showing.
+        let library = OBJMaterials(libraries: libraries, relativeTo: url.deletingLastPathComponent())
+        var appearance = MeshAppearance()
+        appearance.materials = materialNames.map { library.materials[$0] ?? MeshAppearance.Material(name: $0) }
+        appearance.triangleMaterial = triMaterial
+        let hasColours = !pointColours.isEmpty
+        if hasColours { appearance.colours = cornerC }
+        let textured = appearance.materials.contains { $0.texture != nil }
+        if textured, usedUV { appearance.uvs = cornerUV }
+        else { for k in appearance.materials.indices { appearance.materials[k].texture = nil } }
+        let coloured = appearance.materials.contains { library.materials[$0.name] != nil }
+        if hasColours || coloured || (textured && usedUV) { mesh.appearance = appearance }
         return mesh
     }
 
@@ -371,5 +460,66 @@ enum STEPConverter {
         try? FileManager.default.moveItem(at: tmp, to: out)
         mesh.yUp = yUp(url)
         return .success(mesh)
+    }
+}
+
+// MARK: OBJ materials
+
+/// The materials in an OBJ file's `.mtl` libraries: colour (Kd), picture (map_Kd), shine (Ns).
+struct OBJMaterials {
+    var materials: [String: MeshAppearance.Material] = [:]
+
+    init(libraries: [String], relativeTo dir: URL) {
+        for lib in libraries {
+            guard let url = Self.find(lib, in: dir),
+                  let text = (try? String(contentsOf: url, encoding: .utf8)) ?? (try? String(contentsOf: url, encoding: .isoLatin1))
+            else { continue }
+            var current: MeshAppearance.Material?
+            func finish() { if let c = current { materials[c.name] = c } }
+            for raw in text.split(whereSeparator: \.isNewline) {
+                let line = raw.trimmingCharacters(in: .whitespaces)
+                guard !line.hasPrefix("#"), let key = line.split(separator: " ", maxSplits: 1).first else { continue }
+                let rest = line.dropFirst(key.count).trimmingCharacters(in: .whitespaces)
+                let nums = rest.split(whereSeparator: { $0 == " " || $0 == "\t" }).compactMap { Float($0) }
+                switch key.lowercased() {
+                case "newmtl":
+                    finish()
+                    current = MeshAppearance.Material(name: rest)
+                case "kd" where nums.count >= 3:
+                    current?.colour = SIMD3(nums[0], nums[1], nums[2])
+                case "ns" where !nums.isEmpty:
+                    current?.shininess = nums[0]
+                case "map_kd":
+                    current?.texture = Self.find(Self.fileName(rest), in: url.deletingLastPathComponent())
+                default: break
+                }
+            }
+            finish()
+        }
+        // A picture carries the colour: OBJ exporters often write a grey Kd beside it.
+        for (k, m) in materials where m.texture != nil { materials[k]?.colour = SIMD3(repeating: 1) }
+    }
+
+    /// The file name at the end of a map_Kd line, after any options (-s 1 1 1, -clamp on…).
+    static func fileName(_ rest: String) -> String {
+        var tokens = rest.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        while let t = tokens.first, t.hasPrefix("-"), tokens.count > 1 {
+            tokens.removeFirst()
+            while let a = tokens.first, tokens.count > 1, Float(a) != nil || a == "on" || a == "off" { tokens.removeFirst() }
+        }
+        return tokens.joined(separator: " ")
+    }
+
+    /// A file named in an OBJ or MTL file: relative to it, Windows paths allowed, and failing
+    /// that, a file of the same name (any case) in the same folder.
+    static func find(_ name: String, in dir: URL) -> URL? {
+        let clean = name.replacingOccurrences(of: "\\", with: "/").trimmingCharacters(in: CharacterSet(charactersIn: "\" "))
+        guard !clean.isEmpty else { return nil }
+        let fm = FileManager.default
+        let direct = clean.hasPrefix("/") ? URL(fileURLWithPath: clean) : dir.appendingPathComponent(clean)
+        if fm.fileExists(atPath: direct.path) { return direct }
+        let base = (clean as NSString).lastPathComponent.lowercased()
+        let files = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+        return files.first { $0.lowercased() == base }.map { dir.appendingPathComponent($0) }
     }
 }

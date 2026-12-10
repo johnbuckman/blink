@@ -11,11 +11,16 @@ struct STLMesh {
     var name = ""
     /// The file was drawn with Y up (as Fusion 360 and SolidWorks do), not Z.
     var yUp = false
+    /// Smooth-shading normals, one per corner, when the file has them (OBJ).
+    var normals: [SIMD3<Float>]?
+    /// The file's own colours and pictures, if it has any (OBJ).
+    var appearance: MeshAppearance?
 
     /// Turned so Y-up becomes Z-up: +90° about X, the front (+Z) ending up at -Y.
     var yUpToZUp: STLMesh {
         var m = self
         m.vertices = vertices.map { SIMD3($0.x, -$0.z, $0.y) }
+        m.normals = normals?.map { SIMD3($0.x, -$0.z, $0.y) }
         return m
     }
 
@@ -78,15 +83,20 @@ struct STLMesh {
 
     /// SceneKit geometry with flat shading: each triangle's normal worked out from its
     /// corners (the stored normals are often zero or wrong).
-    func geometry() -> SCNGeometry {
-        var normals = [SIMD3<Float>]()
-        normals.reserveCapacity(vertices.count)
-        for t in 0..<triangleCount {
-            let a = vertices[t * 3], b = vertices[t * 3 + 1], c = vertices[t * 3 + 2]
-            var n = simd_cross(b - a, c - a)
-            let len = simd_length(n)
-            n = len > 0 ? n / len : SIMD3(0, 0, 1)
-            normals += [n, n, n]
+    /// The model for SceneKit. With `appearance`, one part per material, with picture
+    /// positions and corner colours; without, one part in one material.
+    func geometry(appearance useFile: Bool = false) -> (geometry: SCNGeometry, materials: [Int]) {
+        var normals = self.normals ?? []
+        if normals.count != vertices.count {
+            normals = []
+            normals.reserveCapacity(vertices.count)
+            for t in 0..<triangleCount {
+                let a = vertices[t * 3], b = vertices[t * 3 + 1], c = vertices[t * 3 + 2]
+                var n = simd_cross(b - a, c - a)
+                let len = simd_length(n)
+                n = len > 0 ? n / len : SIMD3(0, 0, 1)
+                normals += [n, n, n]
+            }
         }
         func source(_ v: [SIMD3<Float>], _ semantic: SCNGeometrySource.Semantic) -> SCNGeometrySource {
             let data = v.withUnsafeBufferPointer { buf in
@@ -96,10 +106,55 @@ struct STLMesh {
                                      componentsPerVector: 3, bytesPerComponent: 4, dataOffset: 0,
                                      dataStride: MemoryLayout<SIMD3<Float>>.stride)
         }
-        let indices = (0..<UInt32(vertices.count)).map { $0 }
-        let element = SCNGeometryElement(indices: indices, primitiveType: .triangles)
-        return SCNGeometry(sources: [source(vertices, .vertex), source(normals, .normal)], elements: [element])
+        var sources = [source(vertices, .vertex), source(normals, .normal)]
+        guard useFile, let look = appearance else {
+            let indices = (0..<UInt32(vertices.count)).map { $0 }
+            return (SCNGeometry(sources: sources, elements: [SCNGeometryElement(indices: indices, primitiveType: .triangles)]), [0])
+        }
+        if let uvs = look.uvs, uvs.count == vertices.count {
+            let data = uvs.withUnsafeBufferPointer { Data(buffer: $0) }
+            sources.append(SCNGeometrySource(data: data, semantic: .texcoord, vectorCount: uvs.count, usesFloatComponents: true,
+                                             componentsPerVector: 2, bytesPerComponent: 4, dataOffset: 0,
+                                             dataStride: MemoryLayout<SIMD2<Float>>.stride))
+        }
+        if let colours = look.colours, colours.count == vertices.count {
+            // Linear float colours: SceneKit treats vertex colours as linear.
+            let lin = colours.map { c -> SIMD4<Float> in
+                func f(_ b: UInt32) -> Float { let x = Float(b & 255) / 255; return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4) }
+                return SIMD4(f(c), f(c >> 8), f(c >> 16), 1)
+            }
+            let data = lin.withUnsafeBufferPointer { Data(buffer: $0) }
+            sources.append(SCNGeometrySource(data: data, semantic: .color, vectorCount: lin.count, usesFloatComponents: true,
+                                             componentsPerVector: 4, bytesPerComponent: 4, dataOffset: 0,
+                                             dataStride: MemoryLayout<SIMD4<Float>>.stride))
+        }
+        var groups: [Int: [UInt32]] = [:]
+        for t in 0..<triangleCount {
+            let m = t < look.triangleMaterial.count ? Int(look.triangleMaterial[t]) : 0
+            let b = UInt32(t * 3)
+            groups[m, default: []] += [b, b + 1, b + 2]
+        }
+        let order = groups.keys.sorted()
+        let elements = order.map { SCNGeometryElement(indices: groups[$0]!, primitiveType: .triangles) }
+        return (SCNGeometry(sources: sources, elements: elements), order)
     }
+}
+
+/// Colours and pictures from a model file, shown by the "From the file" finish.
+struct MeshAppearance {
+    struct Material {
+        var name: String
+        var colour = SIMD3<Float>(0.8, 0.8, 0.8)      // sRGB, multiplied with the picture
+        var texture: URL?
+        var shininess: Float = 0                      // OBJ's Ns, 0–1000
+    }
+    var materials: [Material] = [Material(name: "default")]
+    /// Which material each triangle uses.
+    var triangleMaterial: [UInt16] = []
+    /// Picture position for each corner, (0, 0) at the picture's top left.
+    var uvs: [SIMD2<Float>]?
+    /// A colour for each corner (RGBA, red in the low byte), as scans have.
+    var colours: [UInt32]?
 }
 
 // MARK: Edges
@@ -350,6 +405,9 @@ private final class PhotoView: MTKView {
     private var edgeNode: SCNNode?
     private var mesh: STLMesh?
     private var size = SIMD3<Float>(1, 1, 1)
+    /// Models only a unit or so across (common for OBJ) are drawn this many times larger:
+    /// SceneKit's shadows and ambient occlusion speckle at that scale. Sizes shown divide it out.
+    private var unitScale: Float = 1
     /// Lights and floor added for the current look, removed when it changes.
     private var lookNodes: [SCNNode] = []
     private var homeFOV: CGFloat = 35
@@ -414,22 +472,84 @@ private final class PhotoView: MTKView {
     private var fileMesh: STLMesh?
     private var yUp = false
     private var modelRoot: SCNNode?
+    /// Showing the file's own colours and pictures (the "From the file" finish).
+    private var useFile = false
+    /// One SceneKit material per part of the file, when useFile.
+    private var fileMaterials: [SCNMaterial] = []
+    private var pictures: [URL: NSImage] = [:]
+
+    /// The model's SceneKit geometry, in the file's colours or in the chosen finish.
+    private func makeGeometry() -> SCNGeometry? {
+        guard let mesh else { return nil }
+        let (geometry, order) = mesh.geometry(appearance: useFile)
+        if useFile, let look = mesh.appearance {
+            fileMaterials = order.map { i in
+                let m = SCNMaterial()
+                m.isDoubleSided = true
+                let mat = i < look.materials.count ? look.materials[i] : MeshAppearance.Material(name: "")
+                if let url = mat.texture {
+                    if pictures[url] == nil { pictures[url] = NSImage(contentsOf: url) }
+                    m.diffuse.contents = pictures[url]
+                    m.diffuse.wrapS = .repeat
+                    m.diffuse.wrapT = .repeat
+                } else {
+                    m.diffuse.contents = NSColor(srgbRed: CGFloat(mat.colour.x), green: CGFloat(mat.colour.y),
+                                                 blue: CGFloat(mat.colour.z), alpha: 1)
+                }
+                return m
+            }
+            geometry.materials = fileMaterials
+        } else {
+            fileMaterials = []
+            geometry.materials = [material]
+        }
+        return geometry
+    }
+
+    /// Between the file's colours and a finish: new geometry, and a new Photo tracer.
+    private func setUseFile(_ on: Bool) {
+        let on = on && mesh?.appearance != nil
+        guard on != useFile else { return }
+        useFile = on
+        modelNode?.geometry = makeGeometry()
+        tracer = nil
+        tracerFailed = false
+        selectFinishItem()
+    }
+
+    private func selectFinishItem() {
+        let id = useFile ? "file" : style.finish.rawValue
+        if let i = finishPopup.itemArray.firstIndex(where: { $0.representedObject as? String == id }) { finishPopup.selectItem(at: i) }
+    }
 
     private func setUp(_ loaded: STLMesh, keepView: Bool = false) {
-        if fileMesh == nil { fileMesh = loaded; yUp = loaded.yUp }
+        if fileMesh == nil {
+            fileMesh = loaded
+            yUp = loaded.yUp
+            useFile = loaded.appearance != nil
+            if loaded.appearance != nil {
+                finishPopup.insertItem(withTitle: "From the file", at: 0)
+                finishPopup.item(at: 0)?.representedObject = "file"
+                finishPopup.menu?.insertItem(.separator(), at: 1)
+            }
+            selectFinishItem()
+        }
         modelRoot?.removeFromParentNode()
         edgeNode = nil
         tracer = nil
         tracerFailed = false
-        let mesh = yUp ? loaded.yUpToZUp : loaded
+        var mesh = yUp ? loaded.yUpToZUp : loaded
+        let (lo0, hi0) = mesh.bounds
+        let diag = simd_length(hi0 - lo0)
+        unitScale = diag > 0 && diag < 60 ? pow(10, ceil(log10(60 / diag))) : 1
+        if unitScale != 1 { mesh.vertices = mesh.vertices.map { $0 * unitScale } }
         self.mesh = mesh
         let (lo, hi) = mesh.bounds
         size = hi - lo
         let centre = (lo + hi) / 2
 
         material.isDoubleSided = true          // open or inside-out meshes still show
-        let geometry = mesh.geometry()
-        geometry.materials = [material]
+        guard let geometry = makeGeometry() else { return }
 
         // Centred on the origin, Z up turned to SceneKit's Y up.
         let model = SCNNode(geometry: geometry)
@@ -460,7 +580,8 @@ private final class PhotoView: MTKView {
         f.maximumFractionDigits = 1
         f.minimumFractionDigits = 0
         func n(_ v: Float) -> String { f.string(from: NSNumber(value: v)) ?? "\(v)" }
-        info.stringValue = "\(n(size.x)) × \(n(size.y)) × \(n(size.z)) mm"
+        let real = size / unitScale
+        info.stringValue = "\(n(real.x)) × \(n(real.y)) × \(n(real.z)) mm"
         controlsBar.isHidden = false
         apply(keepView ? look : STLLook.saved)
     }
@@ -502,6 +623,7 @@ private final class PhotoView: MTKView {
 
     /// The material as linear colour, for the path tracer.
     private var tracerMaterial: STLMaterial {
+        if useFile { return STLMaterial(albedo: SIMD3(repeating: 0.8), roughness: 0.5, metalness: 0, kind: .opaque) }
         let (c, rough, metal, kind) = style.finish.material(colour: style.colour)
         let s = c.usingColorSpace(.sRGB) ?? c
         func lin(_ v: CGFloat) -> Float { let x = Float(v); return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4) }
@@ -536,9 +658,36 @@ private final class PhotoView: MTKView {
             let p = m * SIMD4(v, 1)
             return SIMD3(p.x, p.y, p.z)
         }
-        tracer = STLPathTracer(worldVertices: world, scene: tracerScene, lighting: style.lighting)
+        let rot = simd_float3x3(SIMD3(m.columns.0.x, m.columns.0.y, m.columns.0.z), SIMD3(m.columns.1.x, m.columns.1.y, m.columns.1.z),
+                                SIMD3(m.columns.2.x, m.columns.2.y, m.columns.2.z))
+        let worldNormals = mesh.normals.map { $0.map { rot * $0 } }
+        tracer = STLPathTracer(worldVertices: world, worldNormals: worldNormals, surface: useFile ? tracerSurface(mesh) : nil,
+                               scene: tracerScene, lighting: style.lighting)
         tracerFailed = tracer == nil
         return tracer
+    }
+
+    /// The file's colours and pictures, as the path tracer takes them.
+    private func tracerSurface(_ mesh: STLMesh) -> STLPathTracer.Surface? {
+        guard let look = mesh.appearance else { return nil }
+        var textures: [CGImage] = []
+        var layer: [URL: Int] = [:]
+        func lin(_ x: Float) -> Float { x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4) }
+        let materials = look.materials.map { m -> STLPathTracer.Surface.Material in
+            var t = -1
+            if let url = m.texture {
+                if let l = layer[url] { t = l } else if textures.count < 32,
+                   let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+                   let img = CGImageSourceCreateImageAtIndex(src, 0, nil) {
+                    t = textures.count
+                    layer[url] = t
+                    textures.append(img)
+                }
+            }
+            return .init(colour: SIMD3(lin(m.colour.x), lin(m.colour.y), lin(m.colour.z)), texture: t)
+        }
+        return STLPathTracer.Surface(triangleMaterial: look.triangleMaterial, materials: materials,
+                                     uvs: look.uvs, colours: look.colours, textures: textures)
     }
 
     /// Hides the cut-away half in SceneKit: a fragment shader that drops what's past the plane.
@@ -563,7 +712,8 @@ private final class PhotoView: MTKView {
         for n in lookNodes { n.removeFromParentNode() }
         lookNodes = []
         guard let camera = cameraNode.camera else { return }
-        let (colour, rough, metal, kind) = style.finish.material(colour: style.colour)
+        let (colour, rough, metal, kind): (NSColor, Float, Float, STLMaterial.Kind) =
+            useFile ? (.white, 0.5, 0, .opaque) : style.finish.material(colour: style.colour)
         scnView.backgroundColor = style.background
         scene.fogColor = style.background
         scene.fogStartDistance = 0
@@ -676,6 +826,15 @@ private final class PhotoView: MTKView {
             lookNodes.append(floorNode)
         }
         applyCut(material)
+        // The file's materials take everything but their colour from the look.
+        for m in fileMaterials {
+            m.lightingModel = material.lightingModel
+            m.specular.contents = material.specular.contents
+            m.shininess = material.shininess
+            m.roughness.contents = material.roughness.contents
+            m.metalness.contents = material.metalness.contents
+            applyCut(m)
+        }
         applyEdges()
         updatePhoto()
         updateOptionsMenu()
@@ -775,7 +934,14 @@ private final class PhotoView: MTKView {
     }
 
     @objc private func finishChanged(_ sender: NSPopUpButton) {
-        guard let f = STLFinish(rawValue: sender.selectedItem?.representedObject as? String ?? "") else { return }
+        let id = sender.selectedItem?.representedObject as? String ?? ""
+        if id == "file" {                      // the file's own colours: not remembered as a finish
+            setUseFile(true)
+            apply(look)
+            return
+        }
+        guard let f = STLFinish(rawValue: id) else { return }
+        setUseFile(false)
         style.finish = f
         styleChanged()
         if f.usesColour {
@@ -789,7 +955,7 @@ private final class PhotoView: MTKView {
     }
 
     @objc private func colourPicked(_ sender: NSColorPanel) {
-        guard style.finish.usesColour else { return }
+        guard style.finish.usesColour, !useFile else { return }
         style.colour = sender.color
         styleChanged()
     }
@@ -968,6 +1134,7 @@ private final class PhotoView: MTKView {
         }
         let o = request.options
         if let m = o["material"]?.lowercased() {
+            setUseFile(m == "file")
             if let c = STLStyle.colour(hex: m) { style.finish = .colour; style.colour = c }
             else if let f = STLFinish(rawValue: m == "color" ? "colour" : m == "anodized" ? "anodised" : m) { style.finish = f }
         }
@@ -1121,15 +1288,15 @@ private final class PhotoView: MTKView {
             let tp = CGPoint(x: mid.x + nx * (off + clear), y: mid.y + ny * (off + clear))
             text.draw(at: flip(CGPoint(x: tp.x - ts.width / 2, y: tp.y + ts.height / 2)))
         }
-        dimension(corner, alongX, mm(self.size.x))
-        dimension(corner, alongZ, mm(self.size.y))
+        dimension(corner, alongX, mm(self.size.x / unitScale))
+        dimension(corner, alongZ, mm(self.size.y / unitScale))
         // Height at whichever side corner sits further out in the picture.
         let other = SIMD3(-sx * hx, -hy, sz * hz)
         let pc = project(corner, c, size), po = project(other, c, size)
         if let pc, let po, abs(po.x - centre.x) > abs(pc.x - centre.x) {
-            dimension(other, SIMD3(-sx * hx, hy, sz * hz), mm(self.size.z))
+            dimension(other, SIMD3(-sx * hx, hy, sz * hz), mm(self.size.z / unitScale))
         } else {
-            dimension(corner, top, mm(self.size.z))
+            dimension(corner, top, mm(self.size.z / unitScale))
         }
         NSGraphicsContext.restoreGraphicsState()
         return ctx.makeImage() ?? image
@@ -1184,7 +1351,8 @@ private final class PhotoView: MTKView {
             NSAttributedString(string: v.title, attributes: [.font: labelFont, .foregroundColor: ink])
                 .draw(at: NSPoint(x: x, y: y))
         }
-        let title = "\(mm(size.x).dropLast(3)) × \(mm(size.y).dropLast(3)) × \(mm(size.z))   (width × depth × height)"
+        let real = size / unitScale
+        let title = "\(mm(real.x).dropLast(3)) × \(mm(real.y).dropLast(3)) × \(mm(real.z))   (width × depth × height)"
         let tFont = NSFont.systemFont(ofSize: 26 * scale, weight: .medium)
         let t = NSAttributedString(string: title, attributes: [.font: tFont, .foregroundColor: ink])
         let ts = t.size()

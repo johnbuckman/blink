@@ -163,6 +163,17 @@ final class STLPathTracer {
         var denoise = true
     }
 
+    /// A model's own colours: one material per triangle (a colour, maybe a picture),
+    /// picture positions and colours per corner.
+    struct Surface {
+        struct Material { var colour: SIMD3<Float>; var texture: Int }   // linear colour; picture layer or -1
+        var triangleMaterial: [UInt16]
+        var materials: [Material]
+        var uvs: [SIMD2<Float>]?
+        var colours: [UInt32]?
+        var textures: [CGImage]
+    }
+
     struct Camera: Equatable {
         var transform: simd_float4x4      // camera to world; looks down -Z
         var fovDegrees: Float             // vertical
@@ -178,6 +189,14 @@ final class STLPathTracer {
     private let finishPipeline: MTLComputePipelineState
     private let accel: MTLAccelerationStructure
     private let normals: MTLBuffer
+    private let cornerNormals: MTLBuffer
+    private let triMaterials: MTLBuffer
+    private let materialTable: MTLBuffer
+    private let cornerUVs: MTLBuffer
+    private let cornerColours: MTLBuffer
+    private let pictures: MTLTexture
+    /// x: per-triangle materials, y: smooth normals, z: picture positions, w: corner colours.
+    private let surfaceFlags: SIMD4<Float>
     private var environment: MTLTexture?
     private var lightCDF: MTLBuffer?
     private var lightTotal: Float = 1
@@ -186,11 +205,13 @@ final class STLPathTracer {
 
     private var accum: MTLTexture?        // running sums: rgb, alpha
     private var gbuffer: MTLTexture?      // first hit: normal, distance
+    private var albedoBuffer: MTLTexture? // first hit: surface colour, so the denoiser keeps pictures sharp
     private var work: [MTLTexture] = []   // denoiser ping-pong
     private(set) var samples = 0
 
     /// nil when this Mac can't ray trace (Intel Macs without a recent GPU).
-    init?(worldVertices: [SIMD3<Float>], scene: Scene, lighting: STLLighting) {
+    init?(worldVertices: [SIMD3<Float>], worldNormals: [SIMD3<Float>]? = nil, surface: Surface? = nil,
+          scene: Scene, lighting: STLLighting) {
         guard let device = MTLCreateSystemDefaultDevice(), device.supportsRaytracing,
               let queue = device.makeCommandQueue(), worldVertices.count >= 3 else { return nil }
         self.device = device
@@ -226,6 +247,26 @@ final class STLPathTracer {
         else { return nil }
         normals = nbuf
 
+        // The file's own look. Absent parts get a tiny placeholder, so every slot is bound.
+        func buffer<T>(_ a: [T]?) -> MTLBuffer? {
+            guard let a, !a.isEmpty else { return device.makeBuffer(length: 16) }
+            return a.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: max($0.count, 16)) }
+        }
+        let n = worldVertices.count
+        let smooth = worldNormals.flatMap { $0.count == n ? $0.map { SIMD4($0, 0) } : nil }
+        let uvs = surface?.uvs.flatMap { $0.count == n ? $0 : nil }
+        let colours = surface?.colours.flatMap { $0.count == n ? $0 : nil }
+        var triMat = surface?.triangleMaterial ?? []
+        if surface != nil, triMat.count < triCount { triMat += [UInt16](repeating: 0, count: triCount - triMat.count) }
+        let table = (surface?.materials ?? []).map { SIMD4($0.colour, Float($0.texture)) }
+        guard let cn = buffer(smooth), let tm = buffer(triMat), let mt = buffer(table.isEmpty ? nil : table),
+              let ub = buffer(uvs), let cb = buffer(colours),
+              let pics = Self.pictureArray(device: device, images: surface?.textures ?? [])
+        else { return nil }
+        cornerNormals = cn; triMaterials = tm; materialTable = mt; cornerUVs = ub; cornerColours = cb; pictures = pics
+        surfaceFlags = SIMD4(surface != nil && !table.isEmpty ? 1 : 0, smooth != nil ? 1 : 0,
+                             uvs != nil && !(surface?.textures.isEmpty ?? true) ? 1 : 0, colours != nil ? 1 : 0)
+
         let geo = MTLAccelerationStructureTriangleGeometryDescriptor()
         geo.vertexBuffer = vbuf
         geo.vertexStride = MemoryLayout<SIMD3<Float>>.stride
@@ -244,6 +285,46 @@ final class STLPathTracer {
         cb.waitUntilCompleted()
         self.accel = accel
         guard setLighting(lighting) || setLighting(.studio) else { return nil }
+    }
+
+    /// The model's pictures as layers of one texture array, all at one size (sRGB, so
+    /// sampling gives linear colour).
+    private static func pictureArray(device: MTLDevice, images: [CGImage]) -> MTLTexture? {
+        let biggest = images.map { max($0.width, $0.height) }.max() ?? 1
+        let cap = images.count > 8 ? 1024 : 2048
+        var side = 1
+        while side < min(biggest, cap) { side *= 2 }
+        let d = MTLTextureDescriptor()
+        d.textureType = .type2DArray
+        d.pixelFormat = .rgba8Unorm_srgb
+        d.width = side; d.height = side
+        d.arrayLength = max(images.count, 1)
+        d.mipmapLevelCount = images.isEmpty ? 1 : Int(log2(Double(side))) + 1
+        d.usage = .shaderRead
+        guard let tex = device.makeTexture(descriptor: d) else { return nil }
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        var bytes = [UInt8](repeating: 255, count: side * side * 4)
+        for (layer, img) in images.enumerated() {
+            bytes.withUnsafeMutableBytes { raw in
+                guard let ctx = CGContext(data: raw.baseAddress, width: side, height: side, bitsPerComponent: 8,
+                                          bytesPerRow: side * 4, space: space,
+                                          bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return }
+                ctx.interpolationQuality = .high
+                ctx.draw(img, in: CGRect(x: 0, y: 0, width: side, height: side))
+            }
+            tex.replace(region: MTLRegionMake2D(0, 0, side, side), mipmapLevel: 0, slice: layer,
+                        withBytes: bytes, bytesPerRow: side * 4, bytesPerImage: side * side * 4)
+        }
+        if images.isEmpty {
+            tex.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, slice: 0,
+                        withBytes: bytes, bytesPerRow: 4, bytesPerImage: 4)
+        } else if let q = device.makeCommandQueue(), let cb = q.makeCommandBuffer(), let blit = cb.makeBlitCommandEncoder() {
+            blit.generateMipmaps(for: tex)
+            blit.endEncoding()
+            cb.commit()
+            cb.waitUntilCompleted()
+        }
+        return tex
     }
 
     /// Switches the panorama the model is lit by. False if it can't be read.
@@ -282,10 +363,11 @@ final class STLPathTracer {
         if accum == nil || accum!.width != w || accum!.height != h {
             accum = texture(.rgba32Float, w, h)
             gbuffer = texture(.rgba32Float, w, h)
+            albedoBuffer = texture(.rgba16Float, w, h)
             work = [texture(.rgba16Float, w, h), texture(.rgba16Float, w, h)].compactMap { $0 }
             samples = 0
         }
-        guard let environment, let lightCDF, let accum, let gbuffer, work.count == 2 else { return }
+        guard let environment, let lightCDF, let accum, let gbuffer, let albedoBuffer, work.count == 2 else { return }
         var u = uniforms(camera: camera, width: w, height: h, count: count)
         guard let enc = cb.makeComputeCommandEncoder() else { return }
         let tg = MTLSize(width: 8, height: 8, depth: 1)
@@ -295,10 +377,17 @@ final class STLPathTracer {
         enc.setTexture(accum, index: 0)
         enc.setTexture(gbuffer, index: 1)
         enc.setTexture(environment, index: 2)
+        enc.setTexture(albedoBuffer, index: 3)
+        enc.setTexture(pictures, index: 4)
         enc.setBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
         enc.setAccelerationStructure(accel, bufferIndex: 1)
         enc.setBuffer(normals, offset: 0, index: 2)
         enc.setBuffer(lightCDF, offset: 0, index: 3)
+        enc.setBuffer(cornerNormals, offset: 0, index: 4)
+        enc.setBuffer(triMaterials, offset: 0, index: 5)
+        enc.setBuffer(materialTable, offset: 0, index: 6)
+        enc.setBuffer(cornerUVs, offset: 0, index: 7)
+        enc.setBuffer(cornerColours, offset: 0, index: 8)
         enc.dispatchThreadgroups(groups, threadsPerThreadgroup: tg)
         samples += count
         u.frame = UInt32(samples)            // resolve and finish divide by the new total
@@ -319,6 +408,7 @@ final class STLPathTracer {
                 enc.setTexture(work[src], index: 0)
                 enc.setTexture(work[1 - src], index: 1)
                 enc.setTexture(gbuffer, index: 2)
+                enc.setTexture(albedoBuffer, index: 3)
                 enc.setBytes(&step, length: 4, index: 0)
                 enc.dispatchThreadgroups(groups, threadsPerThreadgroup: tg)
                 src = 1 - src
@@ -378,6 +468,7 @@ final class STLPathTracer {
         var section: SIMD4<Float>         // plane normal, w: 1 = cut
         var lens: SIMD4<Float>            // aperture radius, focus distance, ortho half-height (0 = perspective), material kind
         var extra: SIMD4<Float>           // panorama lift (fraction of its height)
+        var surface: SIMD4<Float>         // the file's look: materials, smooth normals, pictures, corner colours
         var width: UInt32, height: UInt32, frame: UInt32, count: UInt32
     }
 
@@ -403,6 +494,7 @@ final class STLPathTracer {
             lens: SIMD4(camera.orthoHalfHeight > 0 ? 0 : s.depthOfField * s.radius * 0.08, focus,
                         camera.orthoHalfHeight, Float(s.material.kind.rawValue)),
             extra: SIMD4(l.lift / 180, l.lightGain, 0, 0),
+            surface: surfaceFlags,
             width: UInt32(width), height: UInt32(height), frame: UInt32(samples), count: UInt32(count))
     }
 
@@ -414,7 +506,7 @@ final class STLPathTracer {
 
     struct Uniforms {
         float4 camPos, camRight, camUp, camForward;
-        float4 albedo, params, floorAlbedo, backdrop, env, section, lens, extra;
+        float4 albedo, params, floorAlbedo, backdrop, env, section, lens, extra, surface;
         uint width, height, frame, count;
     };
 
@@ -456,14 +548,65 @@ final class STLPathTracer {
         return L * u.env.y;
     }
 
-    struct Hit { float t; float3 n; int kind; bool front; };   // kind 0 none, 1 model, 2 floor, 3 cut face
+    struct Hit { float t; float3 n; int kind; bool front; uint prim; float2 bary; };   // kind 0 none, 1 model, 2 floor, 3 cut face
+
+    // The file's own look, for the triangle a ray hit.
+    struct Look {
+        device const float4 *normals;      // per corner
+        device const ushort *triMaterial;
+        device const float4 *materials;    // linear colour, picture layer (-1 none)
+        device const float2 *uvs;          // per corner
+        device const uint *colours;        // per corner, sRGB bytes
+        texture2d_array<float> pictures;
+    };
+
+    static float3 srgbToLinear(float3 c) { return select(pow((c + 0.055) / 1.055, 2.4), c / 12.92, c <= 0.04045); }
+
+    // The surface colour where the ray hit: the material's colour, times its picture, times
+    // the corner colours, or the chosen finish's colour.
+    static float3 surfaceColour(Hit h, constant Uniforms &u, thread const Look &look) {
+        if (u.surface.x < 0.5 && u.surface.w < 0.5) return u.albedo.xyz;
+        float3 w = float3(1.0 - h.bary.x - h.bary.y, h.bary.x, h.bary.y);
+        uint c0 = h.prim * 3;
+        float3 c = float3(1);
+        if (u.surface.x > 0.5) {
+            float4 m = look.materials[look.triMaterial[h.prim]];
+            c = m.xyz;
+            if (m.w >= 0 && u.surface.z > 0.5) {
+                constexpr sampler smp(filter::linear, mip_filter::linear, address::repeat);
+                float2 uv = look.uvs[c0] * w.x + look.uvs[c0 + 1] * w.y + look.uvs[c0 + 2] * w.z;
+                c *= look.pictures.sample(smp, uv, uint(m.w), level(0.0)).rgb;
+            }
+        } else c = u.albedo.xyz;
+        if (u.surface.w > 0.5) {
+            float3 vc = unpack_unorm4x8_to_float(look.colours[c0]).rgb * w.x
+                      + unpack_unorm4x8_to_float(look.colours[c0 + 1]).rgb * w.y
+                      + unpack_unorm4x8_to_float(look.colours[c0 + 2]).rgb * w.z;
+            c *= srgbToLinear(vc);
+        }
+        return min(c, float3(0.95));      // nothing reflects all light: keeps bounces finite
+    }
+
+    // Smooth shading: the file's corner normals blended across the triangle, kept on the
+    // side of the surface the ray sees.
+    static float3 shadingNormal(Hit h, constant Uniforms &u, thread const Look &look) {
+        if (u.surface.y < 0.5 || h.kind != 1) return h.n;
+        float3 w = float3(1.0 - h.bary.x - h.bary.y, h.bary.x, h.bary.y);
+        uint c0 = h.prim * 3;
+        float3 ns = look.normals[c0].xyz * w.x + look.normals[c0 + 1].xyz * w.y + look.normals[c0 + 2].xyz * w.z;
+        float len = length(ns);
+        if (len < 1e-6) return h.n;
+        ns /= len;
+        if (dot(ns, h.n) < 0) ns = -ns;
+        return dot(ns, h.n) > 0.2 ? ns : h.n;
+    }
 
     static bool isCut(float3 p, constant Uniforms &u) { return u.section.w > 0.5 && dot(p, u.section.xyz) > 0.0; }
 
     // The nearest model triangle, skipping any part the section cut takes away.
     static Hit hitModel(float3 o, float3 d, float tmax, primitive_acceleration_structure accel,
                         device const float4 *normals, constant Uniforms &u) {
-        Hit h; h.t = INFINITY; h.kind = 0; h.n = float3(0, 1, 0); h.front = true;
+        Hit h; h.t = INFINITY; h.kind = 0; h.n = float3(0, 1, 0); h.front = true; h.prim = 0; h.bary = float2(0);
         intersector<triangle_data> isect;
         isect.assume_geometry_type(geometry_type::triangle);
         float eps = u.params.z * 1e-4, start = eps;
@@ -475,6 +618,7 @@ final class STLPathTracer {
             if (isCut(p, u)) { start = res.distance + eps; continue; }
             float3 n = normals[res.primitive_id].xyz;
             h.t = res.distance; h.front = dot(n, d) < 0;
+            h.prim = res.primitive_id; h.bary = res.triangle_barycentric_coord;
             h.n = h.front ? n : -n;                 // double sided: faces the ray
             // An inside face seen through the cut: the section's cut surface.
             h.kind = (u.section.w > 0.5 && !h.front && u.lens.w < 0.5) ? 3 : 1;
@@ -556,7 +700,7 @@ final class STLPathTracer {
     // One path from the camera: premultiplied colour and coverage (alpha).
     static float4 radiance(float3 o, float3 d, primitive_acceleration_structure accel, device const float4 *normals,
                            constant Uniforms &u, texture2d<float> env, device const float *cdf, thread uint &s,
-                           thread float4 &firstHit) {
+                           thread float4 &firstHit, thread float3 &firstColour, thread const Look &look) {
         float3 colour = float3(0), through = float3(1);
         float alpha = 1.0;
         bool transparent = u.backdrop.w > 0.5;
@@ -566,7 +710,10 @@ final class STLPathTracer {
         int surfaces = 0;
         for (int step = 0; step < 64 && surfaces < 8; step++) {
             Hit h = hitScene(o, d, accel, normals, u);
-            if (step == 0) firstHit = float4(h.n, h.kind == 0 ? 1e9 : h.t);
+            if (step == 0) {
+                firstHit = float4(h.n, h.kind == 0 ? 1e9 : h.t);
+                firstColour = h.kind == 1 ? surfaceColour(h, u, look) : float3(h.kind == 3 ? 0.5 : 1.0);
+            }
 
             // Inside resin: light scatters around in the material before it gets out.
             if (inside && kind == 2) {
@@ -662,7 +809,8 @@ final class STLPathTracer {
                 // resin light that has scattered was already aimed at them.
                 if (!(kind == 2 && matteBefore && !h.front)) matteBefore = false;
             } else {                                                   // opaque
-                float3 albedo = u.albedo.xyz;
+                float3 albedo = surfaceColour(h, u, look);
+                n = shadingNormal(h, u, look);
                 float metal = u.albedo.w, rough = u.params.x;
                 float F = fresnel(dot(-d, n), 0.04);
                 float pSpec = mix(F, 1.0, metal);
@@ -697,8 +845,16 @@ final class STLPathTracer {
                       primitive_acceleration_structure accel [[buffer(1)]],
                       device const float4 *normals [[buffer(2)]],
                       device const float *cdf [[buffer(3)]],
+                      texture2d<float, access::write> albedoOut [[texture(3)]],
+                      texture2d_array<float> pictures [[texture(4)]],
+                      device const float4 *cornerNormals [[buffer(4)]],
+                      device const ushort *triMaterial [[buffer(5)]],
+                      device const float4 *materials [[buffer(6)]],
+                      device const float2 *uvs [[buffer(7)]],
+                      device const uint *colours [[buffer(8)]],
                       uint2 gid [[thread_position_in_grid]]) {
         if (gid.x >= u.width || gid.y >= u.height) return;
+        Look look = { cornerNormals, triMaterial, materials, uvs, colours, pictures };
         uint s = (gid.x * 1973u + gid.y * 9277u + u.frame * 26699u) | 1u;
         pcg(s);
         float aspect = float(u.width) / float(u.height);
@@ -722,8 +878,9 @@ final class STLPathTracer {
                 }
             }
             float4 first = float4(0, 1, 0, 1e9);
-            float4 c = radiance(o, d, accel, normals, u, env, cdf, s, first);
-            if (u.frame == 0 && i == 0) gbuf.write(first, gid);
+            float3 firstColour = float3(1);
+            float4 c = radiance(o, d, accel, normals, u, env, cdf, s, first, firstColour, look);
+            if (u.frame == 0 && i == 0) { gbuf.write(first, gid); albedoOut.write(float4(firstColour, 1), gid); }
             sum += float4(min(c.rgb, float3(20)), c.a);                // tame fireflies
         }
         float4 prev = u.frame == 0 ? float4(0) : accum.read(gid);
@@ -745,6 +902,7 @@ final class STLPathTracer {
     kernel void atrous(texture2d<float, access::read> src [[texture(0)]],
                        texture2d<float, access::write> dst [[texture(1)]],
                        texture2d<float, access::read> gbuf [[texture(2)]],
+                       texture2d<float, access::read> albedo [[texture(3)]],
                        constant int &stepSize [[buffer(0)]],
                        uint2 gid [[thread_position_in_grid]]) {
         int w = src.get_width(), h = src.get_height();
@@ -752,6 +910,7 @@ final class STLPathTracer {
         const float k[5] = { 1.0 / 16.0, 1.0 / 4.0, 3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0 };
         float4 c0 = src.read(gid);
         float4 g0 = gbuf.read(gid);
+        float3 a0 = albedo.read(gid).rgb;
         float l0 = lum(c0.rgb);
         float sigmaL = 0.6 * (l0 + 0.03) / sqrt(float(stepSize));
         float4 sum = float4(0); float wsum = 0;
@@ -765,7 +924,8 @@ final class STLPathTracer {
                 float wz = exp(-abs(g0.w - g.w) / (0.02 * min(g0.w, 1e6) + 1e-4));
                 if (g0.w > 1e8 && g.w > 1e8) { wn = 1.0; wz = 1.0; }
                 float wl = exp(-abs(lum(c.rgb) - l0) / sigmaL);
-                float wt = k[i + 2] * k[j + 2] * wn * wz * wl;
+                float wa = exp(-length(albedo.read(uint2(q)).rgb - a0) * 12.0);   // picture detail stays
+                float wt = k[i + 2] * k[j + 2] * wn * wz * wl * wa;
                 sum += c * wt; wsum += wt;
             }
         }

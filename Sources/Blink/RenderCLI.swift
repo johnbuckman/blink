@@ -31,8 +31,9 @@ import BlinkShared
           --time S          video: seconds in (default: a tenth of the way through)
           --look L          STL: fast, shaded, studio or photo (ray traced); default: as last
                             chosen in Blink
-      --material M      STL: grey, clay, plastic, rubber, metal, anodised, glass, resin,
-                        or a colour as #RRGGBB (--colour #RRGGBB tints anodised)
+      --material M      3D: grey, clay, plastic, rubber, metal, anodised, glass, resin,
+                        a colour as #RRGGBB (--colour #RRGGBB tints anodised), or file:
+                        the colours and pictures in an OBJ file (its default when it has them)
       --backdrop B      STL: dark or light (a pale studio floor with no horizon)
       --lighting L      STL: studio, window, overcast or sunset
       --view V          STL: iso (three-quarter, default), front, back, left, right, top
