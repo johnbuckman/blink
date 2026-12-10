@@ -32,10 +32,84 @@ extension STLMesh {
             }
             return .convert { STEPConverter.convert(url) }
         }
+        if url.pathExtension.lowercased() == "obj" {
+            return readOBJ(url).map(Source.ready) ?? .failed("Not an OBJ model Blink can read")
+        }
         if url.pathExtension.lowercased() == "3mf" {
             return read3MF(url).map(Source.ready) ?? .failed("Not a 3MF file Blink can read")
         }
         return read(url).map(Source.ready) ?? .failed("Not an STL file Blink can read")
+    }
+
+    // MARK: OBJ
+
+    /// A Wavefront OBJ file: `v` lines are points, `f` lines faces (any number of corners,
+    /// each `v`, `v/vt`, `v//vn` or `v/vt/vn`, counted from 1, or from the end when negative).
+    /// Faces with more than three corners are fanned into triangles. Materials and textures
+    /// are left out. OBJ has no units and no fixed up axis: most programs write Y up, but
+    /// 3D-printing and CAD tools write Z up, and the comment at the top usually names the tool.
+    static func readOBJ(_ url: URL) -> STLMesh? {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), !data.isEmpty else { return nil }
+        var points: [SIMD3<Float>] = []
+        var mesh = STLMesh()
+        var corners: [Int] = []
+        let ok: Bool = data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Bool in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: CChar.self) else { return false }
+            let n = raw.count
+            // Compiled Windows .obj files share the extension: give up on anything binary.
+            for i in 0..<min(n, 512) where base[i] == 0 { return false }
+            var i = 0
+            func skipSpaces() { while i < n, base[i] == 32 || base[i] == 9 { i += 1 } }
+            func endOfLine() { while i < n, base[i] != 10, base[i] != 13 { i += 1 } }
+            func number() -> Float? {
+                skipSpaces()
+                var end: UnsafeMutablePointer<CChar>?
+                let start = UnsafeMutablePointer(mutating: base + i)
+                let v = strtof(start, &end)
+                guard let end, end > start else { return nil }
+                i += end - start
+                return v
+            }
+            while i < n {
+                skipSpaces()
+                if i + 1 < n, base[i] == 118, base[i + 1] == 32 || base[i + 1] == 9 {           // "v "
+                    i += 2
+                    if let x = number(), let y = number(), let z = number() { points.append(SIMD3(x, y, z)) }
+                } else if i + 1 < n, base[i] == 102, base[i + 1] == 32 || base[i + 1] == 9 {    // "f "
+                    i += 2
+                    corners.removeAll(keepingCapacity: true)
+                    while true {
+                        skipSpaces()
+                        guard i < n, base[i] != 10, base[i] != 13, base[i] != 35 else { break }
+                        var end: UnsafeMutablePointer<CChar>?
+                        let start = UnsafeMutablePointer(mutating: base + i)
+                        let v = strtol(start, &end, 10)
+                        guard let end, end > start else { break }
+                        i += end - start
+                        while i < n, base[i] == 47 || (base[i] >= 48 && base[i] <= 57) || base[i] == 45 { i += 1 }  // "/vt/vn"
+                        let index = v < 0 ? points.count + v : v - 1
+                        if index >= 0, index < points.count { corners.append(index) }
+                    }
+                    if corners.count >= 3 {
+                        for k in 1..<(corners.count - 1) {
+                            mesh.vertices.append(points[corners[0]])
+                            mesh.vertices.append(points[corners[k]])
+                            mesh.vertices.append(points[corners[k + 1]])
+                        }
+                    }
+                }
+                endOfLine()
+                while i < n, base[i] == 10 || base[i] == 13 { i += 1 }
+            }
+            return true
+        }
+        guard ok, mesh.vertices.count >= 3 else { return nil }
+        let head = String(decoding: data.prefix(2048), as: UTF8.self).lowercased()
+        let zUpTools = ["openscad", "prusaslicer", "slic3r", "bambu", "orcaslicer", "cura", "freecad", "solidworks", "rhino"]
+        let comments = head.split(separator: "\n").filter { $0.hasPrefix("#") }.joined(separator: " ")
+        mesh.yUp = !zUpTools.contains { comments.contains($0) }
+        mesh.name = url.deletingPathExtension().lastPathComponent
+        return mesh
     }
 
     // MARK: 3MF

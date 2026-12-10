@@ -101,10 +101,18 @@ enum FileKind {
             return .audio
         case "md", "markdown", "mdown": return .markdown
         case "stl", "3mf", "step", "p21": return .model
+        case "obj": return isText(url) ? .model : .text
         case "stp": return isSTEP(url) ? .model : .text
         case "txt", "text", "log", "adp", "tcl", "js", "json", "xml", "sh", "py", "css": return .text
         default: return sniff(url)
         }
+    }
+
+    /// .obj is a Wavefront model when it's text; compiled Windows object files share the name.
+    private static func isText(_ url: URL) -> Bool {
+        guard let fh = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? fh.close() }
+        return !((try? fh.read(upToCount: 512)) ?? Data()).contains(0)
     }
 
     /// .stp is STEP, but also SystemTap scripts: STEP files start "ISO-10303-21".

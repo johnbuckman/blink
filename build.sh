@@ -94,7 +94,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
         $(doctype Text public.plain-text)
         $(doctype Word public.rtf com.microsoft.word.doc org.openxmlformats.wordprocessingml.document)
         $(doctype Source com.netscape.javascript-source org.tcl.tcl-source com.aolserver.adp)
-        $(doctype "3D Model" public.standard-tesselated-geometry-format com.microsoft.3mf com.clari3d.3mf org.iso.step)
+        $(doctype "3D Model" public.standard-tesselated-geometry-format com.microsoft.3mf com.clari3d.3mf org.iso.step public.geometry-definition-format)
     </array>
     <key>UTImportedTypeDeclarations</key>
     <array>
