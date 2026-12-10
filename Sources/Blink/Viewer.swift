@@ -100,10 +100,18 @@ enum FileKind {
              "mp2", "ac3", "eac3", "amr", "au", "snd", "w64":
             return .audio
         case "md", "markdown", "mdown": return .markdown
-        case "stl": return .model
+        case "stl", "3mf", "step", "p21": return .model
+        case "stp": return isSTEP(url) ? .model : .text
         case "txt", "text", "log", "adp", "tcl", "js", "json", "xml", "sh", "py", "css": return .text
         default: return sniff(url)
         }
+    }
+
+    /// .stp is STEP, but also SystemTap scripts: STEP files start "ISO-10303-21".
+    private static func isSTEP(_ url: URL) -> Bool {
+        guard let fh = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? fh.close() }
+        return String(decoding: (try? fh.read(upToCount: 64)) ?? Data(), as: UTF8.self).hasPrefix("ISO-10303-21")
     }
 
     private static func sniff(_ url: URL) -> FileKind {
@@ -122,6 +130,7 @@ enum FileKind {
         if starts([0x50, 0x4B, 0x03, 0x04]) { return .spreadsheet }  // zip: Office documents
         let text = String(decoding: head, as: UTF8.self)
         if text.contains("<gpx") { return .gpx }
+        if text.hasPrefix("ISO-10303-21") { return .model }
         return .text
     }
 

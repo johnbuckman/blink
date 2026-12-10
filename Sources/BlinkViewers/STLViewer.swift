@@ -9,6 +9,15 @@ import BlinkShared
 struct STLMesh {
     var vertices: [SIMD3<Float>] = []      // three per triangle
     var name = ""
+    /// The file was drawn with Y up (as Fusion 360 and SolidWorks do), not Z.
+    var yUp = false
+
+    /// Turned so Y-up becomes Z-up: +90° about X, the front (+Z) ending up at -Y.
+    var yUpToZUp: STLMesh {
+        var m = self
+        m.vertices = vertices.map { SIMD3($0.x, -$0.z, $0.y) }
+        return m
+    }
 
     var triangleCount: Int { vertices.count / 3 }
 
@@ -367,11 +376,52 @@ private final class PhotoView: MTKView {
         scnView.defaultCameraController.inertiaEnabled = true
         scnView.backgroundColor = style.background
 
-        guard let mesh = STLMesh.read(url) else {
-            info.stringValue = "Not an STL file Blink can read"
-            layout()
-            return
+        layout()
+        controlsBar.isHidden = true
+        switch STLMesh.source(url) {
+        case .ready(let mesh):
+            setUp(mesh)
+        case .failed(let message):
+            info.stringValue = message
+        case .convert(let work):
+            // STEP: FreeCAD takes a second or more, so the window opens first.
+            info.stringValue = "Reading \(url.lastPathComponent) with FreeCAD…"
+            loading = true
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = work()
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.tornDown else { return }
+                    self.loading = false
+                    switch result {
+                    case .success(let mesh): self.setUp(mesh)
+                    case .failure(let e): self.info.stringValue = e.message
+                    }
+                    let waiting = self.pending
+                    self.pending = []
+                    for w in waiting { w() }
+                }
+            }
         }
+    }
+
+    private var loading = false
+    private var tornDown = false
+    /// Renders asked for while a STEP file is still being converted.
+    private var pending: [() -> Void] = []
+    private var controlsBar = NSStackView()
+
+    /// The model in the scene, once its triangles are in.
+    private var fileMesh: STLMesh?
+    private var yUp = false
+    private var modelRoot: SCNNode?
+
+    private func setUp(_ loaded: STLMesh, keepView: Bool = false) {
+        if fileMesh == nil { fileMesh = loaded; yUp = loaded.yUp }
+        modelRoot?.removeFromParentNode()
+        edgeNode = nil
+        tracer = nil
+        tracerFailed = false
+        let mesh = yUp ? loaded.yUpToZUp : loaded
         self.mesh = mesh
         let (lo, hi) = mesh.bounds
         size = hi - lo
@@ -389,6 +439,7 @@ private final class PhotoView: MTKView {
         upright.eulerAngles.x = -.pi / 2
         upright.addChildNode(model)
         scene.rootNode.addChildNode(upright)
+        modelRoot = upright
         modelNode = model
         floorY = -CGFloat(size.z) / 2
 
@@ -400,9 +451,9 @@ private final class PhotoView: MTKView {
         camera.zFar = Double(radius) * 100
         cameraNode.camera = camera
         homeDistance = radius / sin(homeFOV / 2 * .pi / 180) * 0.9
-        scene.rootNode.addChildNode(cameraNode)
+        if cameraNode.parent == nil { scene.rootNode.addChildNode(cameraNode) }
         scnView.pointOfView = cameraNode
-        setView(.threeQuarter)
+        setView(keepView ? view3D : .threeQuarter)
 
         let f = NumberFormatter()
         f.numberStyle = .decimal
@@ -410,8 +461,8 @@ private final class PhotoView: MTKView {
         f.minimumFractionDigits = 0
         func n(_ v: Float) -> String { f.string(from: NSNumber(value: v)) ?? "\(v)" }
         info.stringValue = "\(n(size.x)) × \(n(size.y)) × \(n(size.z)) mm"
-        layout()
-        apply(STLLook.saved)
+        controlsBar.isHidden = false
+        apply(keepView ? look : STLLook.saved)
     }
 
     // MARK: Camera
@@ -756,6 +807,10 @@ private final class PhotoView: MTKView {
         case "lighting": if let l = STLLighting(rawValue: parts[1]) { style.lighting = l }
         case "section": if let c = STLSection(rawValue: parts[1]) { style.section = c }
         case "ortho": style.ortho.toggle()
+        case "yup":
+            yUp.toggle()
+            if let fileMesh { setUp(fileMesh, keepView: true) }
+            return
         case "dof": style.depthOfField.toggle()
         case "gloss": style.glossyFloor.toggle()
         case "edges": style.edges.toggle()
@@ -785,6 +840,7 @@ private final class PhotoView: MTKView {
         header("View")
         for v in STLView.allCases { item(v.title, "view:\(v.rawValue)", on: v == view3D) }
         item("Flat (orthographic)", "ortho", on: style.ortho)
+        item("Y is up (as in Fusion, SolidWorks)", "yup", on: yUp)
         header("Lighting")
         for l in STLLighting.allCases { item(l.title, "lighting:\(l.rawValue)", on: l == style.lighting) }
         header("Section")
@@ -826,7 +882,8 @@ private final class PhotoView: MTKView {
         optionsButton.toolTip = "View, lighting, section cut, edges, glossy floor, depth of field"
         updateOptionsMenu()
 
-        let controls = NSStackView(views: [finishPopup, backdropPopup, optionsButton, lookControl])
+        let controls = controlsBar
+        controls.setViews([finishPopup, backdropPopup, optionsButton, lookControl], in: .leading)
         controls.spacing = 8
         controls.edgeInsets = NSEdgeInsets(top: 3, left: 8, bottom: 3, right: 6)
         controls.wantsLayer = true
@@ -893,6 +950,7 @@ private final class PhotoView: MTKView {
     func actualSize() { zoomToFit() }
     func didAppear() { scnView.window?.makeFirstResponder(scnView) }
     func tearDown() {
+        tornDown = true
         photoView?.isPaused = true
         photoView?.delegate = nil
         scnView.scene = nil
@@ -903,6 +961,11 @@ private final class PhotoView: MTKView {
     /// Renders off screen in the requested look, finish, view and so on (or the saved
     /// ones), turned `request.angle` degrees about the vertical from the chosen view.
     func renderImage(_ request: any BlinkRenderRequest, completion: @escaping (CGImage?) -> Void) {
+        guard mesh != nil else {
+            if loading { pending.append { [weak self] in self?.renderImage(request, completion: completion) } }
+            else { completion(nil) }
+            return
+        }
         let o = request.options
         if let m = o["material"]?.lowercased() {
             if let c = STLStyle.colour(hex: m) { style.finish = .colour; style.colour = c }
@@ -917,6 +980,10 @@ private final class PhotoView: MTKView {
         if let v = o["floor"] { style.glossyFloor = v == "glossy" }
         if let v = o["section"].flatMap({ STLSection(rawValue: $0.lowercased()) }) { style.section = v }
         transparentRender = o["transparent"] == "1"
+        if let up = o["up"]?.lowercased(), (up == "y") != yUp, let fileMesh {
+            yUp = up == "y"
+            setUp(fileMesh, keepView: true)
+        }
         let wanted = request.look.flatMap { STLLook(name: $0) } ?? look
         let px = request.size(natural: nil)
 

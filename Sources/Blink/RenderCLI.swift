@@ -12,7 +12,7 @@ import BlinkShared
     usage: blink render FILE... [options]
 
     Turns any file Blink can show into a picture: images, PDF, video, audio (waveform),
-    STL 3D models, GPX tracks (map), Markdown, email, Word, Excel/CSV, text, and
+    3D models (STL, 3MF, STEP), GPX tracks (map), Markdown, email, Word, Excel/CSV, text, and
     Office/iWork files (via Quick Look).
 
       -o, --output PATH     output file (one input only)
@@ -37,6 +37,8 @@ import BlinkShared
       --lighting L      STL: studio, window, overcast or sunset
       --view V          STL: iso (three-quarter, default), front, back, left, right, top
       --ortho           STL: flat, orthographic view (no perspective)
+      --up y|z          3D: which axis is up (Z for STL and 3MF; STEP from Fusion 360
+                        or SolidWorks is read as Y up)
       --views           STL: a sheet of front, top, right and three-quarter views with
                         dimensions and the overall size
       --dimensions      STL: width, depth and height drawn on the picture
@@ -146,6 +148,10 @@ import BlinkShared
                 }
                 request.options["view"] = v
             case "--ortho": request.options["ortho"] = "1"
+            case "--up":
+                let v = value(a).lowercased()
+                guard ["y", "z"].contains(v) else { fail("--up: y or z") }
+                request.options["up"] = v
             case "--views": request.options["sheet"] = "1"
             case "--dimensions": request.options["dimensions"] = "1"
             case "--section":

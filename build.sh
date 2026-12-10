@@ -73,10 +73,22 @@ cat > "$APP/Contents/Info.plist" <<PLIST
         $(doctype Text public.plain-text)
         $(doctype Word public.rtf com.microsoft.word.doc org.openxmlformats.wordprocessingml.document)
         $(doctype Source com.netscape.javascript-source org.tcl.tcl-source com.aolserver.adp)
-        $(doctype "3D Model" public.standard-tesselated-geometry-format)
+        $(doctype "3D Model" public.standard-tesselated-geometry-format com.microsoft.3mf com.clari3d.3mf org.iso.step)
     </array>
     <key>UTImportedTypeDeclarations</key>
     <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>com.microsoft.3mf</string>
+            <key>UTTypeDescription</key><string>3MF 3D model</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string><string>public.3d-content</string></array>
+            <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>3mf</string></array></dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key><string>org.iso.step</string>
+            <key>UTTypeDescription</key><string>STEP CAD model</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string><string>public.3d-content</string></array>
+            <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>step</string><string>stp</string><string>p21</string></array></dict>
+        </dict>
         <dict>
             <key>UTTypeIdentifier</key><string>com.topografix.gpx</string>
             <key>UTTypeDescription</key><string>GPS Exchange file</string>
