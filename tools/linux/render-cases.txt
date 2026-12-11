@@ -1,0 +1,50 @@
+# name | sample | options (added to: -w 800 -h 600 --material grey --backdrop dark --lighting studio --floor matte)
+fast         | holder.stl   | --look fast
+shaded       | holder.stl   | --look shaded
+studio       | holder.stl   | --look studio
+photo        | holder.stl   | --look photo --samples 256
+cap-studio   | cap.stl      | --look studio
+adapter-st   | adapter.stl  | --look studio
+platform-st  | platform.3mf | --look studio
+multi-st     | multi.3mf    | --look studio
+multi-ph     | multi.3mf    | --look photo --samples 256
+step-st      | scale.step   | --look studio
+step-ph      | scale.step   | --look photo --samples 256
+obj-st       | colour.obj   | --look studio --material file
+obj-ph       | colour.obj   | --look photo --material file --samples 256
+hook-st      | hook.obj     | --look studio
+m-clay       | holder.stl   | --look studio --material clay
+m-plastic    | holder.stl   | --look studio --material plastic
+m-rubber     | holder.stl   | --look studio --material rubber
+m-metal      | holder.stl   | --look studio --material metal
+m-anod       | holder.stl   | --look studio --material anodised --colour #3366CC
+m-glass      | holder.stl   | --look studio --material glass
+m-resin      | holder.stl   | --look studio --material resin
+m-hex        | holder.stl   | --look studio --material #D84C33
+p-metal      | holder.stl   | --look photo --material metal --samples 256
+p-glass      | holder.stl   | --look photo --material glass --samples 256
+p-resin      | holder.stl   | --look photo --material resin --samples 256
+light-sh     | holder.stl   | --look shaded --backdrop light
+light-st     | holder.stl   | --look studio --backdrop light
+light-ph     | holder.stl   | --look photo --backdrop light --samples 256
+l-window     | holder.stl   | --look studio --lighting window
+l-overcast   | holder.stl   | --look studio --lighting overcast
+l-sunset     | holder.stl   | --look studio --lighting sunset
+lp-sunset    | holder.stl   | --look photo --lighting sunset --samples 256
+v-front      | holder.stl   | --look studio --view front
+v-top        | holder.stl   | --look studio --view top
+v-right      | holder.stl   | --look studio --view right
+v-back       | holder.stl   | --look studio --view back
+ortho        | holder.stl   | --look studio --ortho
+sheet        | holder.stl   | --look studio --views --backdrop light
+dims         | holder.stl   | --look studio --dimensions
+section-x    | holder.stl   | --look studio --section x
+section-ph   | holder.stl   | --look photo --section y --samples 256
+edges        | adapter.stl  | --look studio --edges
+edges-fast   | adapter.stl  | --look fast --edges
+transp       | holder.stl   | --look studio --transparent
+transp-ph    | holder.stl   | --look photo --transparent --samples 256
+glossy       | holder.stl   | --look studio --floor glossy
+glossy-ph    | holder.stl   | --look photo --floor glossy --samples 256
+dof          | holder.stl   | --look photo --dof --samples 256
+up-y         | hook.obj     | --look studio --up z

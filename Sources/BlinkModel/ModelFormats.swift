@@ -1,27 +1,39 @@
 import Foundation
+#if canImport(AppKit)
 import AppKit
+#endif
+#if canImport(CryptoKit)
 import CryptoKit
+#endif
+#if canImport(simd)
 import simd
+#endif
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 
 // MARK: 3MF and STEP, read into the same triangle list as STL
 
 extension STLMesh {
     /// What opening a model file gives: the triangles at once, a reason it can't be
     /// read, or (for STEP) a slower conversion to run off the main thread.
-    enum Source {
+    package enum Source {
         case ready(STLMesh)
         case failed(String)
         case convert(() -> Result<STLMesh, ModelError>)
     }
 
-    struct ModelError: Error { let message: String }
+    package struct ModelError: Error {
+        package let message: String
+        package init(message: String) { self.message = message }
+    }
 
-    static func isSTEP(_ url: URL) -> Bool {
+    package static func isSTEP(_ url: URL) -> Bool {
         let ext = url.pathExtension.lowercased()
         return ext == "step" || ext == "stp" || ext == "p21"
     }
 
-    static func source(_ url: URL) -> Source {
+    package static func source(_ url: URL) -> Source {
         if isSTEP(url) {
             if let cached = STEPConverter.cached(url), var mesh = read(cached) {
                 mesh.yUp = STEPConverter.yUp(url)
@@ -50,7 +62,7 @@ extension STLMesh {
     /// files named by `mtllib`: its colour (Kd) and picture (map_Kd). OBJ has no units and
     /// no fixed up axis: most programs write Y up, but 3D-printing and CAD tools write Z up,
     /// and the comment at the top usually names the tool.
-    static func readOBJ(_ url: URL) -> STLMesh? {
+    package static func readOBJ(_ url: URL) -> STLMesh? {
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), !data.isEmpty else { return nil }
         var points: [SIMD3<Float>] = []
         var pointColours: [UInt32] = []
@@ -206,7 +218,7 @@ extension STLMesh {
     /// The build items of a 3MF file (a zip of XML), with their components and transforms
     /// applied, in millimetres. Handles slicer files that keep each object in its own part
     /// of the zip (Bambu Studio, PrusaSlicer).
-    static func read3MF(_ url: URL) -> STLMesh? {
+    package static func read3MF(_ url: URL) -> STLMesh? {
         let rels = unzip(url, "_rels/.rels").map { String(decoding: $0, as: UTF8.self) } ?? ""
         var root = "3D/3dmodel.model"
         if let r = rels.range(of: #"Target="/?([^"]+\.model)""#, options: [.regularExpression, .caseInsensitive]) {
@@ -272,19 +284,19 @@ extension STLMesh {
 
 /// One .model part of a 3MF file: its objects (meshes or groups of components) and build items.
 private final class ThreeMFPart: NSObject, XMLParserDelegate {
-    struct Component { let objectID: String; let transform: simd_float4x4; let path: String? }
-    struct Object { var vertices: [SIMD3<Float>] = []; var triangles: [(Int, Int, Int)] = []; var components: [Component] = [] }
-    struct Item { let objectID: String; let transform: simd_float4x4 }
+    package struct Component { let objectID: String; let transform: simd_float4x4; let path: String? }
+    package struct Object { var vertices: [SIMD3<Float>] = []; var triangles: [(Int, Int, Int)] = []; var components: [Component] = [] }
+    package struct Item { let objectID: String; let transform: simd_float4x4 }
 
-    var objects: [String: Object] = [:]
-    var items: [Item] = []
-    var unitScale: Float = 1
-    var title = ""
+    package var objects: [String: Object] = [:]
+    package var items: [Item] = []
+    package var unitScale: Float = 1
+    package var title = ""
     private var current: String?
     private var object = Object()
     private var inTitle = false
 
-    init(_ data: Data) {
+    package init(_ data: Data) {
         super.init()
         let parser = XMLParser(data: data)
         parser.delegate = self
@@ -292,7 +304,7 @@ private final class ThreeMFPart: NSObject, XMLParserDelegate {
     }
 
     /// 3MF's transform: twelve numbers, a 4×3 matrix applied to row vectors.
-    static func matrix(_ s: String?) -> simd_float4x4 {
+    package static func matrix(_ s: String?) -> simd_float4x4 {
         guard let s else { return matrix_identity_float4x4 }
         let n = s.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" }).compactMap { Float($0) }
         guard n.count == 12 else { return matrix_identity_float4x4 }
@@ -300,7 +312,7 @@ private final class ThreeMFPart: NSObject, XMLParserDelegate {
                                        SIMD4(n[6], n[7], n[8], 0), SIMD4(n[9], n[10], n[11], 1)))
     }
 
-    func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName q: String?,
+    package func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName q: String?,
                 attributes a: [String: String] = [:]) {
         let local = name.split(separator: ":").last.map(String.init) ?? name
         switch local {
@@ -337,11 +349,11 @@ private final class ThreeMFPart: NSObject, XMLParserDelegate {
         }
     }
 
-    func parser(_ parser: XMLParser, foundCharacters string: String) {
+    package func parser(_ parser: XMLParser, foundCharacters string: String) {
         if inTitle { title += string }
     }
 
-    func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName q: String?) {
+    package func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName q: String?) {
         let local = name.split(separator: ":").last.map(String.init) ?? name
         if local == "object", let id = current {
             objects[id] = object
@@ -356,10 +368,17 @@ private final class ThreeMFPart: NSObject, XMLParserDelegate {
 
 /// STEP holds exact CAD surfaces, not triangles. FreeCAD (if installed) turns them into
 /// a fine STL, kept in Blink's cache so the next opening is instant.
-enum STEPConverter {
-    static var freecad: URL? {
+package enum STEPConverter {
+    package static var freecad: URL? {
         var apps: [URL] = []
+        #if canImport(AppKit)
         if let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "org.freecad.FreeCAD") { apps.append(u) }
+        #else
+        for dir in (ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/usr/local/bin").split(separator: ":") {
+            let exe = URL(fileURLWithPath: String(dir)).appendingPathComponent("freecadcmd")
+            if FileManager.default.isExecutableFile(atPath: exe.path) { return exe }
+        }
+        #endif
         apps += ["/Applications/FreeCAD.app", NSHomeDirectory() + "/Applications/FreeCAD.app"].map { URL(fileURLWithPath: $0) }
         for app in apps {
             for name in ["freecadcmd", "FreeCADCmd"] {
@@ -380,13 +399,19 @@ enum STEPConverter {
         guard let a = try? FileManager.default.attributesOfItem(atPath: url.path),
               let size = a[.size] as? Int, let date = a[.modificationDate] as? Date else { return nil }
         let key = "\(url.standardizedFileURL.path)|\(size)|\(date.timeIntervalSince1970)|\(helper != nil ? "occt1" : "fc1")"
+        #if canImport(CryptoKit)
         let hash = SHA256.hash(data: Data(key.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+        #else
+        var h: UInt64 = 0xcbf29ce484222325, h2: UInt64 = 0x84222325cbf29ce4     // two FNV-1a passes
+        for b in key.utf8 { h = (h ^ UInt64(b)) &* 0x100000001b3; h2 = (h2 ^ UInt64(b)) &* 0x100000001b3 }
+        let hash = String(h, radix: 16) + String(h2 & 0xffffff, radix: 16)
+        #endif
         return cacheDir.appendingPathComponent(hash + ".stl")
     }
 
     /// Fusion 360 and SolidWorks model with Y up; most others (and 3D printing) with Z up.
     /// The header's originating system says which program wrote the file.
-    static func yUp(_ url: URL) -> Bool {
+    package static func yUp(_ url: URL) -> Bool {
         guard let fh = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? fh.close() }
         let head = String(decoding: (try? fh.read(upToCount: 4096)) ?? Data(), as: UTF8.self).lowercased()
@@ -395,7 +420,7 @@ enum STEPConverter {
         return ["autodesk", "fusion", "solidworks", "inventor"].contains { header.contains($0) }
     }
 
-    static func cached(_ url: URL) -> URL? {
+    package static func cached(_ url: URL) -> URL? {
         guard let c = cacheURL(url), FileManager.default.fileExists(atPath: c.path) else { return nil }
         return c
     }
@@ -412,18 +437,20 @@ enum STEPConverter {
 
     /// Blink's own STEP reader, built from OpenCASCADE (tools/blink-step.cpp), in
     /// Contents/Helpers; or next to the executable in a development build.
-    static var helper: URL? {
+    package static var helper: URL? {
         let candidates = [
             Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/blink-step"),
             Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("blink-step"),
+            // Linux: next to the real executable (a symlink in ~/bin points at it).
+            URL(fileURLWithPath: "/proc/self/exe").resolvingSymlinksInPath().deletingLastPathComponent().appendingPathComponent("blink-step"),
         ].compactMap { $0 }
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
     }
 
     /// Either way of reading STEP is there.
-    static var available: Bool { helper != nil || freecad != nil }
+    package static var available: Bool { helper != nil || freecad != nil }
 
-    static func convert(_ url: URL) -> Result<STLMesh, STLMesh.ModelError> {
+    package static func convert(_ url: URL) -> Result<STLMesh, STLMesh.ModelError> {
         guard let out = cacheURL(url) else { return .failure(.init(message: "Can't read the STEP file")) }
         try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
         let tmp = out.deletingPathExtension().appendingPathExtension("tmp.stl")
@@ -466,10 +493,10 @@ enum STEPConverter {
 // MARK: OBJ materials
 
 /// The materials in an OBJ file's `.mtl` libraries: colour (Kd), picture (map_Kd), shine (Ns).
-struct OBJMaterials {
-    var materials: [String: MeshAppearance.Material] = [:]
+package struct OBJMaterials {
+    package var materials: [String: MeshAppearance.Material] = [:]
 
-    init(libraries: [String], relativeTo dir: URL) {
+    package init(libraries: [String], relativeTo dir: URL) {
         for lib in libraries {
             guard let url = Self.find(lib, in: dir),
                   let text = (try? String(contentsOf: url, encoding: .utf8)) ?? (try? String(contentsOf: url, encoding: .isoLatin1))
@@ -501,7 +528,7 @@ struct OBJMaterials {
     }
 
     /// The file name at the end of a map_Kd line, after any options (-s 1 1 1, -clamp on…).
-    static func fileName(_ rest: String) -> String {
+    package static func fileName(_ rest: String) -> String {
         var tokens = rest.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
         while let t = tokens.first, t.hasPrefix("-"), tokens.count > 1 {
             tokens.removeFirst()
@@ -512,7 +539,7 @@ struct OBJMaterials {
 
     /// A file named in an OBJ or MTL file: relative to it, Windows paths allowed, and failing
     /// that, a file of the same name (any case) in the same folder.
-    static func find(_ name: String, in dir: URL) -> URL? {
+    package static func find(_ name: String, in dir: URL) -> URL? {
         let clean = name.replacingOccurrences(of: "\\", with: "/").trimmingCharacters(in: CharacterSet(charactersIn: "\" "))
         guard !clean.isEmpty else { return nil }
         let fm = FileManager.default

@@ -4,3 +4,5 @@
 Blink-*.zip
 .claude/
 .occt/
+.build-linux/
+dist/

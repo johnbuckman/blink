@@ -1,0 +1,5 @@
+module CBlinkRender {
+    header "blink_render.h"
+    header "blink_stb.h"
+    export *
+}

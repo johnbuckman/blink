@@ -2,75 +2,9 @@ import AppKit
 import Metal
 import simd
 import ImageIO
+import BlinkModel
 
-// MARK: Lighting
-
-/// The places the models can be lit in: real HDR panoramas from Poly Haven (CC0), bundled
-/// in the app. See Resources/CREDITS.md.
-enum STLLighting: String, CaseIterable {
-    /// A photo studio: white cyclorama, two octabox softboxes.
-    case studio
-    /// A loft with big windows: soft daylight from one side.
-    case window
-    /// An open overcast sky: shadowless and even, good for seeing shape.
-    case overcast
-    /// Low warm sun over water: long shadows, golden light.
-    case sunset
-
-    var title: String {
-        switch self {
-        case .studio: "Studio"
-        case .window: "Window"
-        case .overcast: "Overcast"
-        case .sunset: "Sunset"
-        }
-    }
-
-    var file: String {
-        switch self {
-        case .studio: "studio_small_09_1k"
-        case .window: "photo_studio_loft_hall_1k"
-        case .overcast: "kloofendal_overcast_puresky_1k"
-        case .sunset: "venice_sunset_1k"
-        }
-    }
-
-    /// Degrees the panorama is turned, so its main light falls well on the opening view.
-    var rotation: Float {
-        switch self {
-        case .studio: 300
-        case .window: 240
-        case .overcast: 0
-        case .sunset: 200
-        }
-    }
-
-    /// How much stronger its bright part (sun, softboxes) is made: a 1k panorama's sun is
-    /// blurred and clipped, far weaker than the real one.
-    var lightGain: Float {
-        switch self {
-        case .sunset: 20
-        default: 1
-        }
-    }
-
-    /// Degrees the panorama is raised, for skies whose sun sits right on the horizon.
-    var lift: Float {
-        switch self {
-        case .sunset: 12
-        default: 0
-        }
-    }
-
-    var brightness: Float {
-        switch self {
-        case .studio: 1
-        case .window: 1.3
-        case .overcast: 0.9
-        case .sunset: 1.0
-        }
-    }
-
+extension STLLighting {
     var url: URL? {
         if let u = Bundle.main.url(forResource: file, withExtension: "hdr") { return u }
         // Running from .build: the repo's Resources folder.
@@ -116,9 +50,6 @@ enum STLLighting: String, CaseIterable {
         }
     }
 
-    /// Brightness above which a panorama pixel counts as a light, aimed at directly.
-    static let lightThreshold: Float = 1.5
-
     private static var loaded: [STLLighting: Panorama] = [:]
     var panorama: Panorama? {
         if let p = Self.loaded[self] { return p }
@@ -126,17 +57,6 @@ enum STLLighting: String, CaseIterable {
         Self.loaded[self] = p
         return p
     }
-}
-
-// MARK: Scene description
-
-/// What the model is made of, for every look.
-struct STLMaterial: Equatable {
-    enum Kind: Int { case opaque = 0, glass = 1, resin = 2 }
-    var albedo: SIMD3<Float>
-    var roughness: Float
-    var metalness: Float
-    var kind = Kind.opaque
 }
 
 /// The "Photo" look: a path tracer on Metal's hardware ray tracing. Soft shadows that
