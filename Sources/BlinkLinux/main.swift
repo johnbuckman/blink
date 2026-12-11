@@ -1,9 +1,10 @@
 import Foundation
 import BlinkModel
 import CBlinkRender
+import BlinkDocs
 
-// blink render, without a Mac: `blink render FILE... [options]`. 3D models for now (see
-// Options.usage); the same options and output as the Mac's RenderCLI.
+// blink render, without a Mac: `blink render FILE... [options]`, with the same options and
+// output as the Mac's RenderCLI. 3D models on the CPU; other files through Linux tools.
 
 Trace.start()
 var args = Array(CommandLine.arguments.dropFirst())
@@ -18,6 +19,9 @@ else if args.first == "--help" || args.isEmpty { print(Options.usage); exit(args
 else if let a = args.first, !a.hasPrefix("-"), !FileManager.default.fileExists(atPath: a) {
     Options.fail("unknown command '\(a)': this build only does `blink render`")
 }
+atexit { Scratch.clean() }
+signal(SIGINT) { _ in Scratch.clean(); exit(130) }
+signal(SIGTERM) { _ in Scratch.clean(); exit(143) }
 let opts = Options(args)
 var failures = 0
 
@@ -26,22 +30,67 @@ func problem(_ url: URL, _ message: String) {
     FileHandle.standardError.write(Data("blink render: \(url.path): \(message)\n".utf8))
 }
 
-let modelExtensions: Set<String> = ["stl", "3mf", "obj", "step", "stp", "p21"]
+/// Writes a finished picture, or says why it couldn't.
+func finish(_ url: URL, _ result: Result<Canvas, RenderFailure>) {
+    switch result {
+    case .failure(let f): problem(url, f.message)
+    case .success(let image):
+        let out = opts.outputURL(for: url)
+        guard out.standardizedFileURL.path != url.path else { problem(url, "won't overwrite the original"); return }
+        Trace.mark("rendered")
+        if Writer.write(image, to: out, format: opts.format, quality: opts.quality, transparent: opts.options["transparent"] == "1") {
+            Trace.mark("written")
+            print(out.path)
+        } else {
+            failures += 1
+            FileHandle.standardError.write(Data("blink render: can't write \(out.path)\n".utf8))
+        }
+    }
+}
 
 for url in opts.inputs {
     guard FileManager.default.fileExists(atPath: url.path) else { problem(url, "no such file"); continue }
-    guard modelExtensions.contains(url.pathExtension.lowercased()) else {
-        problem(url, opts.spin ? "--spin is for STL models" : "this build of blink render does 3D models (STL, 3MF, STEP, OBJ) only")
-        continue
+    let kind = FileKind.of(url)
+    if opts.spin && kind != .model { problem(url, "--spin is for 3D models"); continue }
+    switch kind {
+    case .model: renderModel(url)
+    case .image:
+        guard let pic = Pictures.load(url) else { problem(url, "can't read this picture"); continue }
+        let (w, h) = opts.size(natural: (Double(pic.width), Double(pic.height)))
+        finish(url, .success(Pictures.resized(pic, w, h)))
+    case .pdf: finish(url, PDF.render(url, opts))
+    case .video: finish(url, Media.videoFrame(url, opts))
+    case .audio: finish(url, Media.waveform(url, opts))
+    case .gpx: finish(url, Map.render(url, opts))
+    case .word: finish(url, Office.word(url, opts))
+    case .spreadsheet: finish(url, Office.thumbnail(url, opts))
+    case .text, .csv, .xlsx, .markdown, .email:
+        let px = opts.size(natural: nil), pt = opts.points(px)
+        let html: String?
+        switch kind {
+        case .text: html = Pages.text(readTextFile(url))
+        case .csv: html = Pages.csv(url, viewHeight: pt.1)
+        case .xlsx: html = Pages.xlsx(url, viewHeight: pt.1)
+        case .markdown: html = Pages.markdown(url)
+        default: html = Pages.email(url)
+        }
+        guard let html else { problem(url, "can't read this file"); continue }
+        finish(url, Web.render(html, points: pt, pixels: px, scale: opts.scale,
+                               base: kind == .markdown ? url.deletingLastPathComponent() : nil, timeout: opts.timeout))
+    default: finish(url, .failure(.unsupported("this build of blink render can't show \(kind) files yet")))
     }
+}
+exit(failures > 0 ? 1 : 0)
+
+func renderModel(_ url: URL) {
     let mesh: STLMesh
     switch STLMesh.source(url) {
     case .ready(let m): mesh = m
-    case .failed(let message): problem(url, message); continue
+    case .failed(let message): problem(url, message); return
     case .convert(let work):
         switch work() {
         case .success(let m): mesh = m
-        case .failure(let e): problem(url, e.message); continue
+        case .failure(let e): problem(url, e.message); return
         }
     }
     Trace.mark("read model")
@@ -54,7 +103,7 @@ for url in opts.inputs {
     let denoise = opts.options["denoise"] != "0"
     let view = opts.options["view"].flatMap { STLView(rawValue: $0.lowercased() == "threequarter" ? "iso" : $0.lowercased()) } ?? .threeQuarter
     let out = opts.outputURL(for: url)
-    guard out.standardizedFileURL.path != url.path else { problem(url, "won't overwrite the original"); continue }
+    guard out.standardizedFileURL.path != url.path else { problem(url, "won't overwrite the original"); return }
 
     if opts.spin {
         let count = max(Int((opts.seconds * opts.fps).rounded()), 2)
@@ -73,10 +122,10 @@ for url in opts.inputs {
                 FileHandle.standardError.write(Data("blink render: frame \(i + 1)/\(count), about \(Int(left)) s left\n".utf8))
             }
         }
-        guard ok else { continue }
+        guard ok else { return }
         if Writer.video(frames, to: out, format: opts.format, fps: opts.fps) { print(out.path) }
         else { failures += 1; FileHandle.standardError.write(Data("blink render: can't write \(out.path)\n".utf8)) }
-        continue
+        return
     }
 
     let image: Canvas?
@@ -86,7 +135,7 @@ for url in opts.inputs {
         image = r.render(look: look, view: view, angle: 0, width: w, height: h, samples: samples, denoise: denoise, seconds: opts.timeout)
         if let image, opts.options["dimensions"] == "1" { r.drawDimensions(on: image) }
     }
-    guard let image else { problem(url, "couldn't render it"); continue }
+    guard let image else { problem(url, "couldn't render it"); return }
     Trace.mark("rendered")
     if Writer.write(image, to: out, format: opts.format, quality: opts.quality, transparent: opts.options["transparent"] == "1") {
         Trace.mark("written")
@@ -96,4 +145,3 @@ for url in opts.inputs {
         FileHandle.standardError.write(Data("blink render: can't write \(out.path)\n".utf8))
     }
 }
-exit(failures > 0 ? 1 : 0)

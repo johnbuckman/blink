@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationXML)
+import FoundationXML
+#endif
 
 /// Reads the cell values of an .xlsx workbook into rows of strings, one table per sheet.
 /// An .xlsx is a zip of XML parts; /usr/bin/unzip -p pulls each part out (a few ms each),
@@ -6,11 +9,11 @@ import Foundation
 /// Shows what Excel shows for the common cases: shared and inline strings, booleans,
 /// errors, General numbers, percentages, dates, and a formula's cached result (or the
 /// formula itself when the file was saved without results).
-struct XLSXWorkbook {
-    struct Sheet { var name: String; var rows: [[String]] }
-    var sheets: [Sheet] = []
+package struct XLSXWorkbook {
+    package struct Sheet { package var name: String; package var rows: [[String]] }
+    package var sheets: [Sheet] = []
 
-    init?(url: URL) {
+    package init?(url: URL) {
         func part(_ path: String) -> Data? {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")

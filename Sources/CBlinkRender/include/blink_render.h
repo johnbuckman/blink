@@ -118,4 +118,9 @@ void br_to_srgb8(const float *rgba, uint8_t *out, int count);
 #ifdef __cplusplus
 }
 #endif
+
+/// Resizes an RGBA8 picture (sRGB, straight alpha) to dw x dh with a Lanczos-3 filter
+/// (widened when shrinking), on premultiplied sRGB values as CoreGraphics does.
+void br_resize_rgba8(const uint8_t *src, int sw, int sh, uint8_t *dst, int dw, int dh);
+
 #endif

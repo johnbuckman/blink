@@ -12,7 +12,8 @@
   (https://dev.opencascade.org, https://github.com/Open-Cascade-SAS/OCCT), © OPEN CASCADE SAS,
   under the GNU LGPL 2.1 with the Open CASCADE exception. Rebuild it with `tools/build-occt.sh`
   and `build.sh`; the source of the helper is `tools/blink-step.cpp`.
-- `linux/Inter-SemiBold.ttf` (the Linux build only: dimensions and sheet labels): Inter by
-  Rasmus Andersson (https://rsms.me/inter), SIL Open Font License 1.1.
+- `linux/fonts/Inter-*.ttf` (the Linux build only: dimensions and sheet labels, and the
+  system font of web pages, Markdown, email and tables): Inter 4.1 by Rasmus Andersson and
+  the Inter Project Authors (https://rsms.me/inter), SIL Open Font License 1.1.
 - `Sources/CBlinkRender/include/stb_*.h` (the Linux build only): stb_image, stb_image_write and
   stb_truetype by Sean Barrett (https://github.com/nothings/stb), public domain.

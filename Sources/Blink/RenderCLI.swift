@@ -1,4 +1,5 @@
 import AppKit
+import BlinkDocs
 import ImageIO
 import UniformTypeIdentifiers
 import AVFoundation

@@ -37,8 +37,9 @@ if [ "${1:-}" = occt ]; then
 fi
 
 echo "== blink (static, x86_64 Linux) =="
-run 'swift build -c release --swift-sdk x86_64-swift-linux-musl --product blink-linux --scratch-path /src/.build-linux \
-        -Xlinker -s 2>&1 | grep -vE "^\[|Compiling|Write|Linking|Building" || true
+run 'set -o pipefail
+     swift build -c release --swift-sdk x86_64-swift-linux-musl --product blink-linux --scratch-path /src/.build-linux \
+        -Xlinker -s 2>&1 | { grep -vE "^\[|Compiling|Write|Linking|Building" || true; } || exit 1
      f=$(find /src/.build-linux -type f -name blink-linux -perm -u+x | head -1); cp "$f" /src/.build-linux/blink && file /src/.build-linux/blink'
 
 OCLIB=$(ls -d .occt/linux-build/lin64/*/lib 2>/dev/null | head -1)
@@ -59,7 +60,8 @@ D=dist/blink-linux-x86_64
 rm -rf "$D" && mkdir -p "$D/bin" "$D/share/blink"
 cp .build-linux/blink "$D/bin/"
 [ -f .build-linux/blink-step ] && cp .build-linux/blink-step "$D/bin/"
-cp Resources/*.hdr Resources/linux/Inter-SemiBold.ttf "$D/share/blink/"
+cp Resources/*.hdr "$D/share/blink/"
+cp -R Resources/linux/fonts "$D/share/blink/"
 cp Resources/CREDITS.md LICENSE "$D/"
 cp tools/linux/README.md "$D/"
 COPYFILE_DISABLE=1 tar --no-xattrs -czf dist/blink-linux-x86_64.tar.gz -C dist blink-linux-x86_64

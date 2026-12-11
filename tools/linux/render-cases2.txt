@@ -1,0 +1,29 @@
+# Other file types: name | file | options (added to the defaults). render-cases.sh reads
+# this with CASES=render-cases2.txt; the defaults it adds are for 3D and are ignored here.
+img-jpg     | photo.jpg   | -w 800
+img-png     | art.png     |
+img-png-jpg | art.png     | -f jpg
+img-webp    | pic.webp    |
+img-heic    | pic.heic    | -w 600
+img-gif     | pic.gif     |
+img-tiff    | pic.tiff    | -w 640
+img-bmp     | pic.bmp     | -w 640
+pdf         | doc.pdf     |
+pdf-p2      | doc.pdf     | --page 2 -w 600
+video       | clip.mp4    |
+video-t     | clip.mp4    | --time 3 -w 640
+audio-mp3   | tone.mp3    |
+audio-wav   | tone.wav    | -w 1200
+gpx         | route.gpx   |
+md          | readme.md   |
+email       | mail.eml    |
+text        | note.txt    |
+json        | data.json   | -w 800
+py          | script.py   | -w 800
+csv         | shots.csv   |
+tsv         | data.tsv    | -w 600
+xlsx        | sample.xlsx |
+docx        | sample.docx |
+rtf         | sample.rtf  |
+doc         | sample.doc  |
+pptx        | sample.pptx |

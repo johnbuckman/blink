@@ -1,4 +1,5 @@
 import AppKit
+import BlinkDocs
 
 /// The interface between the Blink executable and the viewers in libBlinkViewers.dylib.
 /// It is an Objective-C protocol on purpose: this module is linked into both images,
@@ -51,15 +52,8 @@ public func blinkOpen(_ url: URL) {
     NSApp.delegate?.application?(NSApp, open: [url])
 }
 
-/// Reads text in whatever encoding it is in: UTF-8 first, then whatever Foundation
-/// detects, then Latin-1 (which never fails).
-public func readText(_ url: URL) -> String {
-    guard let data = try? Data(contentsOf: url) else { return "" }
-    if let s = String(data: data, encoding: .utf8) { return s }
-    var enc = String.Encoding.utf8
-    if let s = try? String(contentsOf: url, usedEncoding: &enc) { return s }
-    return String(data: data, encoding: .isoLatin1) ?? ""
-}
+/// Reads text in whatever encoding it is in (see readTextFile).
+public func readText(_ url: URL) -> String { readTextFile(url) }
 
 /// Font-size zoom shared by the text, CSV and markdown views.
 public struct FontZoom {

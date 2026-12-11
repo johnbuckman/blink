@@ -11,21 +11,37 @@ let package = Package(
     products: [
         .executable(name: "Blink", targets: ["Blink"]),
         .library(name: "BlinkViewers", type: .dynamic, targets: ["BlinkViewers"]),
-        // `blink render` for Linux (and any machine): 3D models on the CPU. Built as one
-        // static binary by tools/linux/build.sh; it also builds and runs on the Mac.
+        // `blink render` for Linux (and any machine): 3D models on the CPU, other files
+        // through Linux tools. Built as one static binary by tools/linux/build.sh; it also
+        // builds and runs on the Mac.
         .executable(name: "blink-linux", targets: ["BlinkLinux"]),
     ],
     dependencies: [
         .package(url: "https://github.com/swiftlang/swift-cmark.git", branch: "gfm"),
     ],
     targets: [
-        .target(name: "BlinkShared", path: "Sources/BlinkShared"),
+        // Readers with no Apple frameworks, shared by the Mac viewers and blink render on
+        // Linux: file kinds, CSV, email (MIME) and the HTML pages built from them.
+        .target(name: "BlinkDocs", path: "Sources/BlinkDocs"),
+        // .xlsx sheets. Its own target because its XML parser delegates are NSObjects:
+        // linked into both Mac images they would clash, so only the app (and Linux) link it.
+        .target(name: "BlinkSheets", path: "Sources/BlinkSheets"),
+        // Markdown to HTML (cmark-gfm).
+        .target(
+            name: "BlinkMarkdown",
+            dependencies: [
+                .product(name: "cmark-gfm", package: "swift-cmark"),
+                .product(name: "cmark-gfm-extensions", package: "swift-cmark"),
+            ],
+            path: "Sources/BlinkMarkdown"
+        ),
+        .target(name: "BlinkShared", dependencies: ["BlinkDocs"], path: "Sources/BlinkShared"),
         // 3D model readers and the 3D looks' settings: plain Swift, shared by the Mac
         // viewer and the Linux renderer (blink-linux).
         .target(name: "BlinkModel", path: "Sources/BlinkModel"),
         .executableTarget(
             name: "Blink",
-            dependencies: ["BlinkShared"],
+            dependencies: ["BlinkShared", "BlinkDocs", "BlinkSheets"],
             path: "Sources/Blink"
         ),
         .target(
@@ -35,7 +51,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "BlinkLinux",
-            dependencies: ["BlinkModel", "CBlinkRender"],
+            dependencies: ["BlinkModel", "CBlinkRender", "BlinkDocs", "BlinkSheets", "BlinkMarkdown"],
             path: "Sources/BlinkLinux"
         ),
         .target(
@@ -43,8 +59,8 @@ let package = Package(
             dependencies: [
                 "BlinkShared",
                 "BlinkModel",
-                .product(name: "cmark-gfm", package: "swift-cmark"),
-                .product(name: "cmark-gfm-extensions", package: "swift-cmark"),
+                "BlinkDocs",
+                "BlinkMarkdown",
             ],
             path: "Sources/BlinkViewers"
         ),

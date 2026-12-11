@@ -1,4 +1,5 @@
 import AppKit
+import BlinkDocs
 
 /// Accepts ⌘= as Zoom In: "+" needs Shift on most layouts, and Preview takes both.
 final class BlinkWindow: NSWindow {

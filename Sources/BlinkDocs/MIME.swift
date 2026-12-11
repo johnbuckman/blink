@@ -2,7 +2,7 @@ import Foundation
 
 /// Just enough MIME to show an .eml/.emlx: headers (RFC 2047 encoded words), nested
 /// multiparts, base64 / quoted-printable, charsets, inline cid: images, attachments.
-struct MIMEPart {
+package struct MIMEPart {
     var headers: [(name: String, value: String)] = []
     var body = Data()      // still transfer-encoded
     var children: [MIMEPart] = []
@@ -58,7 +58,7 @@ struct MIMEPart {
     var text: String { decodeString(decoded, charset: contentType.1["charset"]) }
 }
 
-func splitOutsideQuotes(_ s: String, on sep: Character) -> [String] {
+package func splitOutsideQuotes(_ s: String, on sep: Character) -> [String] {
     var out: [String] = [], cur = "", quoted = false
     for c in s {
         if c == "\"" { quoted.toggle() }
@@ -68,19 +68,32 @@ func splitOutsideQuotes(_ s: String, on sep: Character) -> [String] {
     return out
 }
 
-func decodeString(_ data: Data, charset: String?) -> String {
+package func decodeString(_ data: Data, charset: String?) -> String {
     if let charset {
+        #if canImport(Darwin)
         let cf = CFStringConvertIANACharSetNameToEncoding(charset as CFString)
         if cf != kCFStringEncodingInvalidId {
             let enc = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cf))
             if let s = String(data: data, encoding: enc) { return s }
         }
+        #else
+        // Linux Foundation has no IANA name lookup: the charsets mail uses.
+        let names: [String: String.Encoding] = [
+            "utf-8": .utf8, "utf8": .utf8, "us-ascii": .ascii, "ascii": .ascii,
+            "iso-8859-1": .isoLatin1, "latin1": .isoLatin1, "iso-8859-2": .isoLatin2,
+            "windows-1252": .windowsCP1252, "cp1252": .windowsCP1252, "windows-1250": .windowsCP1250,
+            "windows-1251": .windowsCP1251, "windows-1253": .windowsCP1253, "windows-1254": .windowsCP1254,
+            "utf-16": .utf16, "utf-16le": .utf16LittleEndian, "utf-16be": .utf16BigEndian,
+            "shift_jis": .shiftJIS, "euc-jp": .japaneseEUC, "iso-2022-jp": .iso2022JP, "macintosh": .macOSRoman,
+        ]
+        if let enc = names[charset.lowercased()], let s = String(data: data, encoding: enc) { return s }
+        #endif
     }
     return String(data: data, encoding: .utf8) ?? String(data: data, encoding: .windowsCP1252)
         ?? String(decoding: data, as: UTF8.self)
 }
 
-func decodeQuotedPrintable(_ data: Data) -> Data {
+package func decodeQuotedPrintable(_ data: Data) -> Data {
     var out = Data(capacity: data.count)
     let b = [UInt8](data)
     var i = 0
@@ -106,7 +119,7 @@ func decodeQuotedPrintable(_ data: Data) -> Data {
 }
 
 /// RFC 2047: =?charset?B|Q?text?=, with whitespace between adjacent encoded words dropped.
-func decodeWords(_ s: String) -> String {
+package func decodeWords(_ s: String) -> String {
     guard s.contains("=?") else { return s }
     let pattern = #"=\?([^?]+)\?([BbQq])\?([^?]*)\?="#
     guard let re = try? NSRegularExpression(pattern: pattern) else { return s }
@@ -134,8 +147,8 @@ func decodeWords(_ s: String) -> String {
     return result
 }
 
-enum MIMEParser {
-    static func parse(_ raw: Data) -> MIMEPart {
+package enum MIMEParser {
+    package static func parse(_ raw: Data) -> MIMEPart {
         var data = raw
         // .emlx: first line is the message length in bytes; a plist follows the message.
         if let nl = data.firstIndex(of: 10), nl - data.startIndex < 12,
@@ -218,14 +231,14 @@ enum MIMEParser {
 }
 
 /// What an email viewer needs out of a parsed message.
-struct EmailContent {
-    var headers: [(String, String)] = []
-    var html: String?
-    var plain: String?
-    var inline: [String: (type: String, data: Data)] = [:]
-    var attachments: [(name: String, data: Data)] = []
+package struct EmailContent {
+    package var headers: [(String, String)] = []
+    package var html: String?
+    package var plain: String?
+    package var inline: [String: (type: String, data: Data)] = [:]
+    package var attachments: [(name: String, data: Data)] = []
 
-    init(_ root: MIMEPart) {
+    package init(_ root: MIMEPart) {
         for name in ["From", "To", "Cc", "Date", "Subject"] {
             if let v = root.header(name) { headers.append((name, decodeWords(v))) }
         }

@@ -1,4 +1,5 @@
 import AppKit
+import BlinkDocs
 
 /// The app the Edit button (⌘E) hands a file to. John's choice per format; edit the
 /// tables below to change it. Formats with no entry, or whose app isn't installed,

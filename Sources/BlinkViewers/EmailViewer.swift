@@ -2,20 +2,7 @@ import AppKit
 import WebKit
 import UniformTypeIdentifiers
 import BlinkShared
-
-/// Builds a page that can't reach the network unless asked: the CSP meta is
-/// prepended to the email's own HTML, and the HTML parser hoists it into <head>.
-func lockedDownHTML(_ body: String, allowRemoteImages: Bool = false, localFiles: Bool = false, css: String = "") -> String {
-    var img = "data:"
-    if localFiles { img += " file:" }
-    if allowRemoteImages { img += " https: http:" }
-    let csp = "default-src 'none'; img-src \(img); style-src 'unsafe-inline' data:\(allowRemoteImages ? " https: http:" : ""); font-src data:"
-    return """
-    <meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="\(csp)">
-    <style>\(css)</style>
-    \(body)
-    """
-}
+import BlinkDocs
 
 /// Links open in the default browser; nothing navigates inside the viewer.
 final class ExternalLinkDelegate: NSObject, WKNavigationDelegate {
@@ -124,31 +111,7 @@ func makeWebView(javaScript: Bool) -> WKWebView {
     }
 
     private func render(allowRemote: Bool) {
-        var body: String
-        if var html = content.html {
-            for (cid, part) in content.inline {
-                html = html.replacingOccurrences(of: "cid:" + cid,
-                                                 with: "data:\(part.type);base64,\(part.data.base64EncodedString())")
-            }
-            body = html
-        } else {
-            let escaped = (content.plain ?? "")
-                .replacingOccurrences(of: "&", with: "&amp;")
-                .replacingOccurrences(of: "<", with: "&lt;")
-                .replacingOccurrences(of: ">", with: "&gt;")
-            body = "<pre>\(escaped)</pre>"
-        }
-        // Inline images that the HTML doesn't reference (common with plain-text mail).
-        for (cid, part) in content.inline where part.type.hasPrefix("image/") && !(content.html ?? "").contains("cid:" + cid) {
-            body += "<p><img src=\"data:\(part.type);base64,\(part.data.base64EncodedString())\"></p>"
-        }
-        let css = """
-        :root { color-scheme: light dark; }
-        body { font: 14px -apple-system, sans-serif; margin: 16px; word-wrap: break-word; }
-        pre { white-space: pre-wrap; font: 13px ui-monospace, Menlo, monospace; }
-        img { max-width: 100%; height: auto; }
-        """
-        web.loadHTMLString(lockedDownHTML(body, allowRemoteImages: allowRemote, css: css), baseURL: nil)
+        web.loadHTMLString(content.page(allowRemote: allowRemote), baseURL: nil)
     }
 
     @objc private func loadRemote(_ sender: NSButton) {

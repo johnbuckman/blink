@@ -1200,3 +1200,73 @@ void br_to_srgb8(const float *rgba, uint8_t *out, int count) {
         o[3] = byte(a);
     }
 }
+
+
+// MARK: Resizing pictures
+
+typedef struct { int first, count; float *w; } Taps;
+
+/// For each output position, which input samples it takes and how much of each.
+static Taps *resizeTaps(int src, int dst) {
+    Taps *t = calloc(dst, sizeof(Taps));
+    double scale = (double)dst / src, support = 3.0 * (scale < 1 ? 1 / scale : 1);
+    double k = scale < 1 ? scale : 1;
+    for (int i = 0; i < dst; i++) {
+        double centre = (i + 0.5) / scale - 0.5;
+        int a = (int)floor(centre - support) + 1, b = (int)floor(centre + support);
+        if (a < 0) a = 0; if (b > src - 1) b = src - 1;
+        int n = b - a + 1; if (n < 1) { n = 1; a = a > src - 1 ? src - 1 : a; }
+        t[i].first = a; t[i].count = n; t[i].w = malloc(sizeof(float) * n);
+        double sum = 0;
+        for (int j = 0; j < n; j++) {
+            double x = (a + j - centre) * k, w;
+            if (fabs(x) < 1e-6) w = 1;
+            else if (fabs(x) >= 3) w = 0;
+            else w = 3 * sin(M_PI * x) * sin(M_PI * x / 3) / (M_PI * M_PI * x * x);
+            t[i].w[j] = (float)w; sum += w;
+        }
+        for (int j = 0; j < n; j++) t[i].w[j] = (float)(t[i].w[j] / (sum != 0 ? sum : 1));
+    }
+    return t;
+}
+
+static void freeTaps(Taps *t, int n) { for (int i = 0; i < n; i++) free(t[i].w); free(t); }
+
+void br_resize_rgba8(const uint8_t *src, int sw, int sh, uint8_t *dst, int dw, int dh) {
+    if (sw < 1 || sh < 1 || dw < 1 || dh < 1) return;
+    // Premultiplied, in sRGB values: CoreGraphics scales that way, so the Mac's pictures do too.
+    float *in = malloc(sizeof(float) * 4 * sw * sh);
+    for (int i = 0; i < sw * sh; i++) {
+        float a = src[i * 4 + 3] / 255.0f;
+        for (int c = 0; c < 3; c++) in[i * 4 + c] = src[i * 4 + c] / 255.0f * a;
+        in[i * 4 + 3] = a;
+    }
+    // Across, then down.
+    Taps *tx = resizeTaps(sw, dw), *ty = resizeTaps(sh, dh);
+    float *mid = malloc(sizeof(float) * 4 * dw * sh);
+    for (int y = 0; y < sh; y++) for (int x = 0; x < dw; x++) {
+        float acc[4] = {0, 0, 0, 0};
+        const Taps *t = &tx[x];
+        for (int j = 0; j < t->count; j++) {
+            const float *p = in + (y * sw + t->first + j) * 4;
+            for (int c = 0; c < 4; c++) acc[c] += p[c] * t->w[j];
+        }
+        memcpy(mid + (y * dw + x) * 4, acc, sizeof acc);
+    }
+    for (int y = 0; y < dh; y++) for (int x = 0; x < dw; x++) {
+        float acc[4] = {0, 0, 0, 0};
+        const Taps *t = &ty[y];
+        for (int j = 0; j < t->count; j++) {
+            const float *p = mid + ((t->first + j) * dw + x) * 4;
+            for (int c = 0; c < 4; c++) acc[c] += p[c] * t->w[j];
+        }
+        float a = clampf(acc[3], 0, 1);
+        uint8_t *o = dst + (y * dw + x) * 4;
+        for (int c = 0; c < 3; c++) {
+            float v = a > 1e-5f ? clampf(acc[c] / a, 0, 1) : 0;
+            o[c] = (uint8_t)(v * 255.0f + 0.5f);
+        }
+        o[3] = (uint8_t)(a * 255.0f + 0.5f);
+    }
+    free(in); free(mid); freeTaps(tx, dw); freeTaps(ty, dh);
+}

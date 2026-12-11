@@ -99,7 +99,7 @@ final class Font {
     private let data: UnsafeMutablePointer<UInt8>
     private let ascent: Int32, descent: Int32
 
-    static let shared: Font? = Resources.url("Inter-SemiBold.ttf").flatMap { Font(url: $0) }
+    static let shared: Font? = Resources.url("fonts/Inter-SemiBold.ttf").flatMap { Font(url: $0) }
         ?? ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"]
             .lazy.compactMap { Font(url: URL(fileURLWithPath: $0)) }.first
 
