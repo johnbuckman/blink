@@ -878,8 +878,11 @@ private final class PhotoView: MTKView {
 
     // MARK: blink render
 
-    /// Renders off screen in the requested look, finish, view and so on (or the saved
-    /// ones), turned `request.angle` degrees about the vertical from the chosen view.
+    /// Renders off screen in the requested look, finish, view and so on, turned
+    /// `request.angle` degrees about the vertical from the chosen view. Anything not asked
+    /// for is the default, never what the viewer last remembered (John, 2026-12-11: the
+    /// viewer remembers, the command line doesn't), so the same command always gives the
+    /// same picture, as on Linux.
     func renderImage(_ request: any BlinkRenderRequest, completion: @escaping (CGImage?) -> Void) {
         guard mesh != nil else {
             if loading { pending.append { [weak self] in self?.renderImage(request, completion: completion) } }
@@ -887,6 +890,8 @@ private final class PhotoView: MTKView {
             return
         }
         let o = request.options
+        style = STLStyle()
+        setUseFile(true)                 // the file's own colours, when it has them
         if let m = o["material"]?.lowercased() {
             setUseFile(m == "file")
             if let c = STLStyle.colour(hex: m) { style.finish = .colour; style.colour = c }
@@ -905,7 +910,7 @@ private final class PhotoView: MTKView {
             yUp = up == "y"
             setUp(fileMesh, keepView: true)
         }
-        let wanted = request.look.flatMap { STLLook(name: $0) } ?? look
+        let wanted = request.look.flatMap { STLLook(name: $0) } ?? .fast
         let px = request.size(natural: nil)
 
         if o["sheet"] == "1" {

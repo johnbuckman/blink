@@ -30,7 +30,7 @@ import BlinkShared
           --scale S         pixels per point for text and controls (default 2 = Retina)
           --page N          PDF page, from 1 (default 1)
           --time S          video: seconds in (default: a tenth of the way through)
-          --look L          STL: fast, shaded, studio or photo (ray traced); default: as last
+          --look L          STL: fast, shaded, studio or photo (ray traced); default: fast
                             chosen in Blink
       --material M      3D: grey, clay, plastic, rubber, metal, anodised, glass, resin,
                         a colour as #RRGGBB (--colour #RRGGBB tints anodised), or file:
