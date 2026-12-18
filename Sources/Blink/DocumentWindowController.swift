@@ -305,7 +305,19 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSMe
         let maxW = visible.width * 0.9, maxH = visible.height * 0.9 - chrome
         var size = viewer.preferredContentSize ?? NSSize(width: 900, height: 700)
         let scale = min(1, maxW / max(size.width, 1), maxH / max(size.height, 1))
-        size = NSSize(width: max(size.width * scale, window.minSize.width),
+        // Wide enough for the title-bar buttons: the window buttons, a gap, then ours.
+        let buttonsWidth = (titleHolder?.frame.width ?? 0) + 90
+        // A picture narrower than that opens enlarged, by a whole number so its pixels
+        // stay square, rather than leaving the buttons squeezed over an empty title bar.
+        if let iv = viewer as? ImageViewer, scale == 1, size.width < buttonsWidth {
+            let fits = [2, 3, 4, 6, 8, 12, 16].map { CGFloat($0) }
+                .filter { size.width * $0 <= maxW && size.height * $0 <= maxH }
+            if let k = fits.first(where: { size.width * $0 >= buttonsWidth }) ?? fits.last {
+                iv.openEnlarged(k)
+                size = NSSize(width: size.width * k, height: size.height * k)
+            }
+        }
+        size = NSSize(width: max(size.width * scale, window.minSize.width, min(buttonsWidth, maxW)),
                       height: max(size.height * scale, window.minSize.height - chrome))
         window.setContentSize(size)
 

@@ -40,6 +40,9 @@ final class ZoomScrollView: NSScrollView {
 
     /// Set for a still from a video, so it lines up exactly with the video it replaces.
     var fitEnlarges = false
+    /// How far Fit may enlarge: 1 (real size) except for a small picture opened larger,
+    /// so its window is wide enough for the title-bar buttons.
+    var fitLimit: CGFloat = 1
 
     @objc private func userMagnified() { fitting = false }
 
@@ -53,9 +56,10 @@ final class ZoomScrollView: NSScrollView {
         guard let doc = documentView, doc.frame.width > 0, doc.frame.height > 0 else { return }
         let avail = contentView.bounds.size.applying(.init(scaleX: magnification, y: magnification))
         let m = min(avail.width / doc.frame.width, avail.height / doc.frame.height)
-        // Fit only ever shrinks; small images show at their real size, like Preview.
+        // Fit only ever shrinks; small images show at their real size, like Preview
+        // (or at the zoom they were opened at, if that's larger).
         // A video still fills the window as the video did, enlarged if need be.
-        magnification = fitEnlarges ? m : min(m, 1)
+        magnification = fitEnlarges ? m : min(m, fitLimit)
     }
 
     func step(_ up: Bool) {
@@ -403,6 +407,8 @@ final class ImageViewer: Viewer {
     func zoomIn() { scroll.step(true) }
     func zoomOut() { scroll.step(false) }
     func zoomToFit() { scroll.fit() }
+    /// Opens at `k` times real size, and Fit keeps to that.
+    func openEnlarged(_ k: CGFloat) { scroll.fitLimit = k }
     func actualSize() { scroll.actual() }
 
     func didAppear() {
