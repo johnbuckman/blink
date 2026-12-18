@@ -245,6 +245,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate, NSMe
         let fits = titleRight + 12 <= buttonsLeft
         let visibility: NSWindow.TitleVisibility = fits ? .visible : .hidden
         if window.titleVisibility != visibility { window.titleVisibility = visibility }
+        // The file's icon stays when the title is hidden, drawn over the buttons: hide it too.
+        window.standardWindowButton(.documentIconButton)?.isHidden = !fits
     }
 
     func windowDidResize(_ notification: Notification) { updateTitleVisibility() }
